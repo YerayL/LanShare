@@ -1,4 +1,4 @@
-//! LanShare 2.0 —— 局域网文件共享服务（Rust 版）
+//! LanShare 2.1 —— 局域网文件共享服务（Rust 版）
 //!
 //! 零第三方依赖，只使用标准库。设计取向：
 //!   * 内存极小：空载私有内存约 2 MB，每个连接只占一个 128 KB 读写缓冲
@@ -8,7 +8,7 @@
 //!   * 内存安全：所有路径、缓冲区由编译器保证，不存在越界读写
 //!
 //! 功能：目录浏览 / 单文件与大文件下载（Range 断点续传）/ 文件夹打包下载(ZIP) /
-//!       多选批量操作 / 上传（多文件、拖拽）/ 重命名 / 删除（进回收站）/
+//!       多选批量操作 / 上传（多文件、文件夹、拖拽）/ 重命名 / 删除（进回收站）/
 //!       中文文件名 / 访问口令 / 只读模式
 
 use std::env;
@@ -25,8 +25,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const BUF_SIZE: usize = 128 * 1024;
 const STACK_SIZE: usize = 192 * 1024;
 const DEFAULT_PORT: u16 = 8000;
-const SERVER_NAME: &str = "LanShare-rs/2.0";
-const VERSION: &str = "2.0";
+const SERVER_NAME: &str = "LanShare-rs/2.1";
+const VERSION: &str = "2.1";
 const TRASH_NAME: &str = ".lanshare_trash";
 const ZIP64_LIMIT: u64 = 0xFFFF_FFFF;
 const MAX_ZIP_ITEMS: usize = 2000;
@@ -299,20 +299,142 @@ fn pretty_path(p: &Path) -> String {
     }
 }
 
-fn local_ips() -> Vec<std::net::Ipv4Addr> {
-    let mut ips = Vec::new();
+fn local_ips() -> Vec<(String, String)> {
+    // 枚举所有网卡：只靠默认路由那一个 UDP connect 的地址，
+    // 同时插网线和连 Wi-Fi 时会漏掉另一条线路
+    let mut items: Vec<(String, String)> = win_adapters();
+    let default = default_route_ip();
+    if let Some(d) = default {
+        if let Some(pos) = items.iter().position(|(ip, _)| *ip == d) {
+            let first = items.remove(pos);
+            items.insert(0, first);
+        } else {
+            items.insert(0, (d, String::from("默认出口")));
+        }
+    }
+    items
+}
+
+/// 默认出口网卡地址；UDP connect 不会真发包，只是让系统选路由
+fn default_route_ip() -> Option<String> {
     if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
         if sock.connect("8.8.8.8:80").is_ok() {
             if let Ok(addr) = sock.local_addr() {
                 if let IpAddr::V4(ip) = addr.ip() {
                     if !ip.is_loopback() {
-                        ips.push(ip);
+                        return Some(ip.to_string());
                     }
                 }
             }
         }
     }
-    ips
+    None
+}
+
+#[repr(C)]
+struct IpAddrString {
+    next: *mut IpAddrString,
+    ip: [u8; 16],
+    mask: [u8; 16],
+    context: u32,
+}
+
+#[repr(C)]
+struct IpAdapterInfo {
+    next: *mut IpAdapterInfo,
+    combo_index: u32,
+    adapter_name: [u8; 260],
+    description: [u8; 132],
+    address_length: u32,
+    address: [u8; 8],
+    index: u32,
+    if_type: u32,
+    dhcp_enabled: u32,
+    current_ip: *mut IpAddrString,
+    ip_list: IpAddrString,
+    gateway_list: IpAddrString,
+    dhcp_server: IpAddrString,
+    have_wins: i32,
+    primary_wins: IpAddrString,
+    secondary_wins: IpAddrString,
+    lease_obtained: u32,
+    lease_expires: u32,
+}
+
+#[cfg(windows)]
+#[link(name = "iphlpapi")]
+extern "system" {
+    fn GetAdaptersInfo(info: *mut IpAdapterInfo, size: *mut u32) -> u32;
+}
+
+fn cstr(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).trim().to_string()
+}
+
+#[cfg(windows)]
+fn win_adapters() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut size: u32 = 0;
+    unsafe {
+        GetAdaptersInfo(std::ptr::null_mut(), &mut size);
+    }
+    if size == 0 {
+        return out;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let rc = unsafe { GetAdaptersInfo(buf.as_mut_ptr() as *mut IpAdapterInfo, &mut size) };
+    if rc != 0 {
+        return out;
+    }
+    let mut node = buf.as_ptr() as *const IpAdapterInfo;
+    let mut guard = 0;
+    while !node.is_null() && guard < 256 {
+        guard += 1;
+        let info = unsafe { &*node };
+        let desc = cstr(&info.description);
+        let kind = match info.if_type {
+            6 => "有线",
+            71 => "无线",
+            24 => "回环",
+            23 | 243 => "虚拟",
+            131 => "隧道",
+            _ => "",
+        };
+        let label = if kind.is_empty() {
+            desc.clone()
+        } else if desc.is_empty() {
+            kind.to_string()
+        } else {
+            format!("{} {}", kind, desc)
+        };
+        let mut cur: *const IpAddrString = &info.ip_list as *const IpAddrString;
+        while !cur.is_null() {
+            let addr = unsafe { &*cur };
+            let ip = cstr(&addr.ip);
+            if !ip.is_empty() && ip != "0.0.0.0" {
+                out.push((ip, label.clone()));
+            }
+            cur = addr.next;
+        }
+        node = info.next;
+    }
+    // 去掉 127/169.254 与重复地址，保留首次出现的顺序
+    let mut seen: Vec<String> = Vec::new();
+    out.retain(|(ip, _)| {
+        if ip.starts_with("127.") || ip.starts_with("169.254.") || seen.iter().any(|s| s == ip) {
+            false
+        } else {
+            seen.push(ip.clone());
+            true
+        }
+    });
+    out
+}
+
+#[cfg(not(windows))]
+fn win_adapters() -> Vec<(String, String)> {
+    Vec::new()
 }
 
 // ============================================================ 文件名处理
@@ -927,6 +1049,7 @@ impl<'a> Limited<'a> {
 // ============================================================ multipart 解析
 
 struct Part {
+    name: Option<String>,
     filename: Option<String>,
 }
 
@@ -1020,6 +1143,7 @@ impl<'a> Multipart<'a> {
 
     fn headers(&mut self) -> Part {
         let mut filename: Option<String> = None;
+        let mut name: Option<String> = None;
         loop {
             let line = self.read_line();
             if line.is_empty() {
@@ -1032,7 +1156,11 @@ impl<'a> Multipart<'a> {
             }
             for piece in text.split(';') {
                 let piece = piece.trim();
-                if let Some(v) = piece.strip_prefix("filename*=") {
+                if let Some(v) = piece.strip_prefix("name=") {
+                    if name.is_none() {
+                        name = Some(v.trim().trim_matches('"').to_string());
+                    }
+                } else if let Some(v) = piece.strip_prefix("filename*=") {
                     let v = v.trim();
                     if let Some((_cs, enc)) = v.split_once("''") {
                         if let Some(d) = percent_decode(enc) {
@@ -1046,7 +1174,7 @@ impl<'a> Multipart<'a> {
                 }
             }
         }
-        Part { filename }
+        Part { name, filename }
     }
 
     /// 把当前段内容流式写进 sink，返回 Next/End
@@ -1332,9 +1460,18 @@ fn print_banner(
         if ips.is_empty() {
             println!("  未检测到局域网地址，请确认已连上 Wi-Fi 或网线");
         } else {
-            println!("  局域网访问（发这个给其它设备）:");
-            for ip in ips {
-                println!("             http://{}:{}/{}", ip, port, suffix);
+            println!("  局域网访问（发这个给其它设备，任一地址都能用）:");
+            let urls: Vec<String> = ips
+                .iter()
+                .map(|(ip, _)| format!("http://{}:{}/{}", ip, port, suffix))
+                .collect();
+            let width = urls.iter().map(|u| u.chars().count()).max().unwrap_or(0);
+            for (url, (_ip, label)) in urls.iter().zip(ips.iter()) {
+                let pad = width - url.chars().count();
+                println!("    {}{}   {}", url, " ".repeat(pad), label);
+            }
+            if ips.len() > 1 {
+                println!("    （同时有有线和无线，谁连哪个网络就用哪个地址）");
             }
         }
     } else {
@@ -2103,6 +2240,9 @@ fn api_upload(
     };
 
     let mut saved: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    let mut made_dirs: Vec<String> = Vec::new();
+    let mut pending_rel = String::new();
     let total = req.content_length;
     {
         let limited = Limited::new(r, total);
@@ -2115,31 +2255,57 @@ fn api_upload(
             let hit = part.filename.as_deref();
             let mut out_file: Option<(PathBuf, File)> = None;
             let mut display = String::new();
+            let mut text_buf: Option<Vec<u8>> = None;
             if let Some(raw_name) = hit {
                 let base = raw_name
                     .rsplit(['/', '\\'])
                     .next()
                     .unwrap_or(raw_name)
                     .to_string();
-                if let Some(clean) = clean_name(&base) {
-                    let dest = unique_path(&target_dir, &clean);
-                    if let Ok(f) = File::create(&dest) {
-                        display = dest
-                            .file_name()
-                            .map(|s| s.to_string_lossy().to_string())
-                            .unwrap_or(clean);
-                        out_file = Some((dest, f));
-                    } else {
-                        display = clean;
+                let mut clean = clean_name(&base);
+                let mut dest_dir = target_dir.clone();
+                if clean.is_some() && !pending_rel.is_empty() {
+                    match ensure_subdir(&target_dir, &pending_rel, &mut made_dirs) {
+                        Some(d) => dest_dir = d,
+                        None => {
+                            failed.push(format!("{}/{}", pending_rel, base));
+                            clean = None; // 目录建不出来就跳过，不落到根目录
+                        }
                     }
-                } else {
-                    display = base;
                 }
+                match clean {
+                    Some(clean) => {
+                        let dest = unique_path(&dest_dir, &clean);
+                        if let Ok(f) = File::create(&dest) {
+                            display = dest
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or(clean);
+                            out_file = Some((dest, f));
+                        } else {
+                            display = clean;
+                        }
+                    }
+                    None => {}
+                }
+                pending_rel.clear();
+            } else if part.name.as_deref() == Some("rel") {
+                text_buf = Some(Vec::new());
             }
 
             let result = match out_file.as_mut() {
                 Some((_, f)) => mp.stream_to(|chunk| f.write_all(chunk)),
-                None => mp.drain_part(),
+                None => match text_buf.as_mut() {
+                    Some(buf) => mp.stream_to(|chunk| {
+                        if buf.len() < 1024 {
+                            let room = 1024 - buf.len();
+                            let take = room.min(chunk.len());
+                            buf.extend_from_slice(&chunk[..take]);
+                        }
+                        Ok(())
+                    }),
+                    None => mp.drain_part(),
+                },
             };
             let state = match result {
                 Ok(s) => s,
@@ -2157,6 +2323,9 @@ fn api_upload(
                     saved.push(display);
                 }
             }
+            if let Some(buf) = text_buf.take() {
+                pending_rel = String::from_utf8_lossy(&buf).trim().to_string();
+            }
             if let PartState::End = state {
                 break;
             }
@@ -2166,22 +2335,74 @@ fn api_upload(
 
     if !cfg.quiet {
         println!(
-            "    ✎ 上传 {} 个文件 ← {}",
+            "    ✎ 上传 {} 个文件{} ← {}",
             saved.len(),
+            if made_dirs.is_empty() {
+                String::new()
+            } else {
+                format!("（{} 个文件夹）", made_dirs.len())
+            },
             w.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default()
         );
     }
 
-    let files_json: Vec<String> = saved
-        .iter()
-        .map(|s| format!("\"{}\"", json_escape(s)))
-        .collect();
+    let join = |list: &[String]| -> String {
+        list.iter()
+            .take(200)
+            .map(|s| format!("\"{}\"", json_escape(s)))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
     let body = format!(
-        "{{\"ok\":true,\"count\":{},\"files\":[{}]}}",
+        "{{\"ok\":true,\"count\":{},\"files\":[{}],\"dirs\":[{}],\"failed\":[{}]}}",
         saved.len(),
-        files_json.join(",")
+        join(&saved),
+        join(&made_dirs),
+        join(&failed)
     );
     write_json(w, 200, &body)
+}
+
+/// 按相对路径逐级创建子目录；越界或名字非法返回 None
+fn ensure_subdir(root: &Path, rel: &str, made: &mut Vec<String>) -> Option<PathBuf> {
+    let rel = rel.replace('\\', "/");
+    let rel = rel.trim_matches('/').trim();
+    if rel.is_empty() {
+        return Some(root.to_path_buf());
+    }
+    let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    if parts.is_empty() || parts.len() > 32 {
+        return None;
+    }
+    let mut cur = root.to_path_buf();
+    for piece in &parts {
+        if *piece == ".." {
+            return None;
+        }
+        let clean = clean_name(piece)?;
+        cur.push(clean);
+    }
+    // 二次校验：拼出来的路径必须还在共享根目录下面
+    let real_root = fs::canonicalize(root).ok()?;
+    if let Ok(real_cur) = fs::canonicalize(&cur) {
+        if !real_cur.starts_with(&real_root) {
+            return None;
+        }
+    }
+    let mut walked = root.to_path_buf();
+    for piece in &parts {
+        walked.push(clean_name(piece)?);
+        if !walked.is_dir() {
+            fs::create_dir(&walked).ok()?;
+            made.push(
+                walked
+                    .strip_prefix(root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    Some(cur)
 }
 
 // ============================================================ 页面
@@ -2243,7 +2464,9 @@ const PAGE_JS: &str = r#"
   var bz=document.getElementById('btnZip');
   var bd=document.getElementById('btnDel');
   var bu=document.getElementById('btnUp');
+  var bdu=document.getElementById('btnDirUp');
   var fi=document.getElementById('file');
+  var di=document.getElementById('dir');
   var prog=document.getElementById('prog');
   var bar=document.getElementById('bar');
   var ptxt=document.getElementById('ptxt');
@@ -2341,46 +2564,150 @@ const PAGE_JS: &str = r#"
     return n.toFixed(1)+' '+u[i];
   }
 
-  function upload(files){
-    if(!files || !files.length) return;
-    var fd=new FormData();
-    for(var i=0;i<files.length;i++) fd.append('f', files[i], files[i].name);
-    var xhr=new XMLHttpRequest();
-    xhr.open('POST','__api/upload?d='+encodeURIComponent(dir));
+  // items: [{file:File, rel:'子目录/更深'}]，rel 为空表示放在当前目录
+  function upload(items){
+    if(!items || !items.length) return;
+    var BATCH=64, groups=[], totalBytes=0, i;
+    for(i=0;i<items.length;i+=BATCH) groups.push(items.slice(i,i+BATCH));
+    for(i=0;i<items.length;i++) totalBytes += items[i].file.size;
+    var sentBytes=0, doneFiles=0, newDirs={}, gi=0, warn='';
+
+    function show(text){
+      if(ptxt) ptxt.textContent=text;
+    }
+    function clearInputs(){
+      if(fi) fi.value='';
+      if(di) di.value='';
+    }
+
     if(prog) prog.hidden=false;
     if(bar) bar.style.width='0%';
-    if(ptxt) ptxt.textContent='准备上传…';
-    xhr.upload.onprogress=function(e){
-      if(e.lengthComputable && ptxt){
-        var pct=Math.round(e.loaded*100/e.total);
-        if(bar) bar.style.width=pct+'%';
-        ptxt.textContent='上传中 '+pct+'%   '+human(e.loaded)+' / '+human(e.total);
-      }
-    };
-    xhr.onload=function(){
-      var j={};
-      try{ j=JSON.parse(xhr.responseText); }catch(e){}
-      if(xhr.status===200 && j.ok){
+    show('准备上传 '+items.length+' 个文件…');
+
+    function step(){
+      if(gi>=groups.length){
         if(bar) bar.style.width='100%';
-        if(ptxt) ptxt.textContent='上传完成，共 '+j.count+' 个文件';
-        setTimeout(function(){ location.reload(); }, 500);
-      } else if(ptxt){
-        ptxt.textContent='上传失败：'+(j.error||('HTTP '+xhr.status));
+        var nd=Object.keys(newDirs).length;
+        var msg='上传完成，共 '+doneFiles+' 个文件'+(nd?'，新建 '+nd+' 个文件夹':'');
+        if(warn) msg+='；'+warn;
+        show(msg);
+        clearInputs();
+        setTimeout(function(){ location.reload(); }, 700);
+        return;
       }
-      if(fi) fi.value='';
-    };
-    xhr.onerror=function(){
-      if(ptxt) ptxt.textContent='上传失败：网络中断';
-      if(fi) fi.value='';
-    };
-    xhr.send(fd);
+      var g=groups[gi], fd=new FormData();
+      g.forEach(function(it){
+        if(it.rel) fd.append('rel', it.rel);
+        fd.append('f', it.file, it.file.name);
+      });
+      var xhr=new XMLHttpRequest();
+      xhr.open('POST','__api/upload?d='+encodeURIComponent(dir));
+      xhr.upload.onprogress=function(e){
+        if(!e.lengthComputable) return;
+        var cur=sentBytes+e.loaded;
+        var pct=Math.round(cur*100/(totalBytes||1));
+        if(bar) bar.style.width=pct+'%';
+        show('上传中 '+pct+'%   '+human(cur)+' / '+human(totalBytes)+
+             '（第 '+(gi+1)+'/'+groups.length+' 批）');
+      };
+      xhr.onload=function(){
+        var j={};
+        try{ j=JSON.parse(xhr.responseText); }catch(e){}
+        if(xhr.status!==200 || !j.ok){
+          show('上传失败：'+(j.error||('HTTP '+xhr.status)));
+          clearInputs();
+          return;
+        }
+        doneFiles += (j.count||0);
+        (j.dirs||[]).forEach(function(d){ newDirs[d]=1; });
+        if(j.failed && j.failed.length) warn += j.failed.length+' 个被跳过（名字不合法或目录无效）';
+        for(var k=0;k<g.length;k++) sentBytes += g[k].file.size;
+        gi++;
+        step();
+      };
+      xhr.onerror=function(){
+        show('上传失败：网络中断');
+        clearInputs();
+      };
+      xhr.send(fd);
+    }
+    step();
+  }
+
+  // 把 FileList 转成 [{file, rel}]；useRel 时用 webkitRelativePath 还原目录结构
+  function fromFileList(list, useRel){
+    var out=[];
+    for(var i=0;i<list.length;i++){
+      var f=list[i], rel='';
+      if(useRel && f.webkitRelativePath){
+        var parts=f.webkitRelativePath.split('/');
+        parts.pop();
+        rel=parts.join('/');
+      }
+      out.push({file:f, rel:rel});
+    }
+    return out;
+  }
+
+  // 递归展开拖进来的目录（Chrome/Edge/Safari 支持 webkitGetAsEntry）
+  function walkEntry(entry, rel){
+    return new Promise(function(resolve){
+      if(!entry){ resolve([]); return; }
+      if(entry.isFile){
+        entry.file(function(f){ resolve([{file:f, rel:rel}]); }, function(){ resolve([]); });
+        return;
+      }
+      if(!entry.isDirectory){ resolve([]); return; }
+      var base = rel ? (rel+'/'+entry.name) : entry.name;
+      var reader = entry.createReader(), children = [];
+      (function readMore(){
+        reader.readEntries(function(batch){
+          if(!batch.length){
+            Promise.all(children.map(function(c){ return walkEntry(c, base); }))
+              .then(function(lists){
+                var flat=[];
+                lists.forEach(function(l){ flat=flat.concat(l); });
+                resolve(flat);
+              });
+            return;
+          }
+          for(var i=0;i<batch.length;i++) children.push(batch[i]);
+          readMore();
+        }, function(){ resolve([]); });
+      })();
+    });
+  }
+
+  function fromDataTransfer(dt, done){
+    var items=dt.items;
+    if(!items || !items.length || !items[0].webkitGetAsEntry){
+      done(fromFileList(dt.files,false));
+      return;
+    }
+    var roots=[];
+    for(var i=0;i<items.length;i++){
+      var en = items[i].kind==='file' && items[i].webkitGetAsEntry ? items[i].webkitGetAsEntry() : null;
+      if(en) roots.push(en);
+    }
+    if(!roots.length){ done(fromFileList(dt.files,false)); return; }
+    Promise.all(roots.map(function(en){ return walkEntry(en, ''); })).then(function(lists){
+      var flat=[];
+      lists.forEach(function(l){ flat=flat.concat(l); });
+      done(flat);
+    });
   }
 
   if(bu && fi){
     bu.addEventListener('click', function(){ fi.click(); });
     fi.addEventListener('change', function(){
-      if(fi.files && fi.files.length) upload(fi.files);
+      if(fi.files && fi.files.length) upload(fromFileList(fi.files,false));
     });
+    if(bdu && di){
+      bdu.addEventListener('click', function(){ di.click(); });
+      di.addEventListener('change', function(){
+        if(di.files && di.files.length) upload(fromFileList(di.files,true));
+      });
+    }
     var card=document.querySelector('.card');
     ['dragenter','dragover'].forEach(function(t){
       card.addEventListener(t, function(e){ e.preventDefault(); card.classList.add('drop'); });
@@ -2389,7 +2716,10 @@ const PAGE_JS: &str = r#"
       card.addEventListener(t, function(e){ e.preventDefault(); card.classList.remove('drop'); });
     });
     card.addEventListener('drop', function(e){
-      if(e.dataTransfer && e.dataTransfer.files.length) upload(e.dataTransfer.files);
+      if(!e.dataTransfer) return;
+      fromDataTransfer(e.dataTransfer, function(items){
+        if(items.length) upload(items);
+      });
     });
   }
 })();
@@ -2491,8 +2821,10 @@ fn serve_listing(
         body.push_str("<button class=\"btn\" id=\"btnZip\" disabled>打包下载</button>");
         if writable {
             body.push_str("<button class=\"btn danger\" id=\"btnDel\" disabled>删除</button>");
-            body.push_str("<button class=\"btn primary\" id=\"btnUp\">上传</button>");
+            body.push_str("<button class=\"btn primary\" id=\"btnUp\">上传文件</button>");
+            body.push_str("<button class=\"btn\" id=\"btnDirUp\">上传文件夹</button>");
             body.push_str("<input type=\"file\" id=\"file\" multiple hidden>");
+            body.push_str("<input type=\"file\" id=\"dir\" multiple hidden webkitdirectory directory>");
         }
         body.push_str("</div>\n");
         body.push_str("<div class=\"prog\" id=\"prog\" hidden><div class=\"track\"><div id=\"bar\"></div></div><span id=\"ptxt\"></span></div>\n");

@@ -29,6 +29,7 @@ LanShare 2.0 —— 局域网文件共享小工具
 from __future__ import annotations
 
 import argparse
+import ctypes
 import html
 import json
 import mimetypes
@@ -46,7 +47,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CHUNK_SIZE = 256 * 1024
 DEFAULT_PORT = 8000
-VERSION = "2.0"
+VERSION = "2.1"
 TRASH_NAME = ".lanshare_trash"
 ZIP64_THRESHOLD = 0xFFFFFFFF
 MAX_JSON_BODY = 1 << 20          # 1 MB，接口请求体上限
@@ -70,26 +71,139 @@ def format_time(ts: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
 
 
-def local_ips() -> list[str]:
-    """列出本机可用的局域网 IPv4 地址，优先返回默认出口网卡的地址。"""
-    ips: list[str] = []
+def _default_route_ip() -> str:
+    """默认出口网卡的地址（UDP connect 不会真的发包，只是让系统选路由）。"""
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             sock.connect(("8.8.8.8", 80))
-            ips.append(sock.getsockname()[0])
+            return sock.getsockname()[0]
         finally:
             sock.close()
     except OSError:
-        pass
+        return ""
+
+
+class _IP_ADDR_STRING(ctypes.Structure):
+    pass
+
+
+_IP_ADDR_STRING._fields_ = [
+    ("Next", ctypes.POINTER(_IP_ADDR_STRING)),
+    ("IpAddress", ctypes.c_char * 16),
+    ("IpMask", ctypes.c_char * 16),
+    ("Context", ctypes.c_ulong),
+]
+
+
+class _IP_ADAPTER_INFO(ctypes.Structure):
+    pass
+
+
+_IP_ADAPTER_INFO._fields_ = [
+    ("Next", ctypes.POINTER(_IP_ADAPTER_INFO)),
+    ("ComboIndex", ctypes.c_ulong),
+    ("AdapterName", ctypes.c_char * 260),
+    ("Description", ctypes.c_char * 132),
+    ("AddressLength", ctypes.c_uint),
+    ("Address", ctypes.c_ubyte * 8),
+    ("Index", ctypes.c_ulong),
+    ("Type", ctypes.c_uint),
+    ("DhcpEnabled", ctypes.c_uint),
+    ("CurrentIpAddress", ctypes.POINTER(_IP_ADDR_STRING)),
+    ("IpAddressList", _IP_ADDR_STRING),
+    ("GatewayList", _IP_ADDR_STRING),
+    ("DhcpServer", _IP_ADDR_STRING),
+    ("HaveWins", ctypes.c_int),
+    ("PrimaryWinsServer", _IP_ADDR_STRING),
+    ("SecondaryWinsServer", _IP_ADDR_STRING),
+    ("LeaseObtained", ctypes.c_ulong),
+    ("LeaseExpires", ctypes.c_ulong),
+]
+
+_IF_TYPE_NAME = {6: "有线", 71: "无线", 24: "回环", 23: "虚拟", 131: "隧道", 243: "虚拟"}
+
+
+def _decode(raw: bytes) -> str:
+    for enc in ("utf-8", "gbk", "latin-1"):
+        try:
+            return raw.split(b"\x00", 1)[0].decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return ""
+
+
+def _win_adapters() -> list[tuple[str, str]]:
+    """枚举所有已启用网卡的 IPv4 地址。
+
+    只靠 UDP connect + gethostbyname 只能拿到默认出口那一个地址，
+    同时插网线和连 Wi-Fi 时会漏掉另一条线路，所以这里直接问系统。
+    """
+    if os.name != "nt":
+        return []
     try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ip = info[4][0]
-            if ip not in ips and not ip.startswith("127."):
-                ips.append(ip)
+        iphlpapi = ctypes.WinDLL("iphlpapi")
     except OSError:
-        pass
-    return ips
+        return []
+    size = ctypes.c_ulong(0)
+    iphlpapi.GetAdaptersInfo(None, ctypes.byref(size))
+    if size.value <= 0:
+        return []
+    buf = ctypes.create_string_buffer(size.value)
+    if iphlpapi.GetAdaptersInfo(buf, ctypes.byref(size)) != 0:
+        return []
+    found: list[tuple[str, str]] = []
+    node = ctypes.cast(buf, ctypes.POINTER(_IP_ADAPTER_INFO))
+    while node:
+        info = node.contents
+        desc = _decode(info.Description).strip()
+        kind = _IF_TYPE_NAME.get(info.Type, "")
+        label = f"{kind} {desc}".strip() if kind else desc
+        cur = ctypes.pointer(info.IpAddressList)
+        while cur:
+            ip = _decode(cur.contents.IpAddress)
+            if ip and ip != "0.0.0.0":
+                # 同一张网卡可能有多个地址，标签带上序号区分
+                found.append((ip, label))
+            cur = cur.contents.Next
+        node = info.Next
+    return found
+
+
+def local_ips() -> list[tuple[str, str]]:
+    """本机所有可用的局域网 IPv4 地址及网卡说明，默认出口排在最前。"""
+    items: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def add(ip: str, label: str) -> None:
+        if not ip or ip in seen:
+            return
+        if ip.startswith("127.") or ip.startswith("169.254.") or ip == "0.0.0.0":
+            return
+        seen.add(ip)
+        items.append((ip, label))
+
+    for ip, label in _win_adapters():
+        add(ip, label)
+
+    if not items:
+        # 非 Windows 或取网卡信息失败时的兜底
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                add(info[4][0], "本机")
+        except OSError:
+            pass
+
+    default = _default_route_ip()
+    if default:
+        for i, (ip, _label) in enumerate(items):
+            if ip == default:
+                items.insert(0, items.pop(i))
+                break
+        else:
+            items.insert(0, (default, "默认出口"))
+
+    return items
 
 
 def safe_join(root: str, relative: str) -> str | None:
@@ -371,7 +485,9 @@ PAGE_JS = r"""
   var bz=document.getElementById('btnZip');
   var bd=document.getElementById('btnDel');
   var bu=document.getElementById('btnUp');
+  var bdu=document.getElementById('btnDirUp');
   var fi=document.getElementById('file');
+  var di=document.getElementById('dir');
   var prog=document.getElementById('prog');
   var bar=document.getElementById('bar');
   var ptxt=document.getElementById('ptxt');
@@ -469,46 +585,150 @@ PAGE_JS = r"""
     return n.toFixed(1)+' '+u[i];
   }
 
-  function upload(files){
-    if(!files || !files.length) return;
-    var fd=new FormData();
-    for(var i=0;i<files.length;i++) fd.append('f', files[i], files[i].name);
-    var xhr=new XMLHttpRequest();
-    xhr.open('POST','__api/upload?d='+encodeURIComponent(dir));
+  // items: [{file:File, rel:'子目录/更深'}]，rel 为空表示放在当前目录
+  function upload(items){
+    if(!items || !items.length) return;
+    var BATCH=64, groups=[], totalBytes=0, i;
+    for(i=0;i<items.length;i+=BATCH) groups.push(items.slice(i,i+BATCH));
+    for(i=0;i<items.length;i++) totalBytes += items[i].file.size;
+    var sentBytes=0, doneFiles=0, newDirs={}, gi=0, warn='';
+
+    function show(text){
+      if(ptxt) ptxt.textContent=text;
+    }
+    function clearInputs(){
+      if(fi) fi.value='';
+      if(di) di.value='';
+    }
+
     if(prog) prog.hidden=false;
     if(bar) bar.style.width='0%';
-    if(ptxt) ptxt.textContent='准备上传…';
-    xhr.upload.onprogress=function(e){
-      if(e.lengthComputable && ptxt){
-        var pct=Math.round(e.loaded*100/e.total);
-        if(bar) bar.style.width=pct+'%';
-        ptxt.textContent='上传中 '+pct+'%   '+human(e.loaded)+' / '+human(e.total);
-      }
-    };
-    xhr.onload=function(){
-      var j={};
-      try{ j=JSON.parse(xhr.responseText); }catch(e){}
-      if(xhr.status===200 && j.ok){
+    show('准备上传 '+items.length+' 个文件…');
+
+    function step(){
+      if(gi>=groups.length){
         if(bar) bar.style.width='100%';
-        if(ptxt) ptxt.textContent='上传完成，共 '+j.count+' 个文件';
-        setTimeout(function(){ location.reload(); }, 500);
-      } else if(ptxt){
-        ptxt.textContent='上传失败：'+(j.error||('HTTP '+xhr.status));
+        var nd=Object.keys(newDirs).length;
+        var msg='上传完成，共 '+doneFiles+' 个文件'+(nd?'，新建 '+nd+' 个文件夹':'');
+        if(warn) msg+='；'+warn;
+        show(msg);
+        clearInputs();
+        setTimeout(function(){ location.reload(); }, 700);
+        return;
       }
-      if(fi) fi.value='';
-    };
-    xhr.onerror=function(){
-      if(ptxt) ptxt.textContent='上传失败：网络中断';
-      if(fi) fi.value='';
-    };
-    xhr.send(fd);
+      var g=groups[gi], fd=new FormData();
+      g.forEach(function(it){
+        if(it.rel) fd.append('rel', it.rel);
+        fd.append('f', it.file, it.file.name);
+      });
+      var xhr=new XMLHttpRequest();
+      xhr.open('POST','__api/upload?d='+encodeURIComponent(dir));
+      xhr.upload.onprogress=function(e){
+        if(!e.lengthComputable) return;
+        var cur=sentBytes+e.loaded;
+        var pct=Math.round(cur*100/(totalBytes||1));
+        if(bar) bar.style.width=pct+'%';
+        show('上传中 '+pct+'%   '+human(cur)+' / '+human(totalBytes)+
+             '（第 '+(gi+1)+'/'+groups.length+' 批）');
+      };
+      xhr.onload=function(){
+        var j={};
+        try{ j=JSON.parse(xhr.responseText); }catch(e){}
+        if(xhr.status!==200 || !j.ok){
+          show('上传失败：'+(j.error||('HTTP '+xhr.status)));
+          clearInputs();
+          return;
+        }
+        doneFiles += (j.count||0);
+        (j.dirs||[]).forEach(function(d){ newDirs[d]=1; });
+        if(j.failed && j.failed.length) warn += j.failed.length+' 个被跳过（名字不合法或目录无效）';
+        for(var k=0;k<g.length;k++) sentBytes += g[k].file.size;
+        gi++;
+        step();
+      };
+      xhr.onerror=function(){
+        show('上传失败：网络中断');
+        clearInputs();
+      };
+      xhr.send(fd);
+    }
+    step();
+  }
+
+  // 把 FileList 转成 [{file, rel}]；useRel 时用 webkitRelativePath 还原目录结构
+  function fromFileList(list, useRel){
+    var out=[];
+    for(var i=0;i<list.length;i++){
+      var f=list[i], rel='';
+      if(useRel && f.webkitRelativePath){
+        var parts=f.webkitRelativePath.split('/');
+        parts.pop();
+        rel=parts.join('/');
+      }
+      out.push({file:f, rel:rel});
+    }
+    return out;
+  }
+
+  // 递归展开拖进来的目录（Chrome/Edge/Safari 支持 webkitGetAsEntry）
+  function walkEntry(entry, rel){
+    return new Promise(function(resolve){
+      if(!entry){ resolve([]); return; }
+      if(entry.isFile){
+        entry.file(function(f){ resolve([{file:f, rel:rel}]); }, function(){ resolve([]); });
+        return;
+      }
+      if(!entry.isDirectory){ resolve([]); return; }
+      var base = rel ? (rel+'/'+entry.name) : entry.name;
+      var reader = entry.createReader(), children = [];
+      (function readMore(){
+        reader.readEntries(function(batch){
+          if(!batch.length){
+            Promise.all(children.map(function(c){ return walkEntry(c, base); }))
+              .then(function(lists){
+                var flat=[];
+                lists.forEach(function(l){ flat=flat.concat(l); });
+                resolve(flat);
+              });
+            return;
+          }
+          for(var i=0;i<batch.length;i++) children.push(batch[i]);
+          readMore();
+        }, function(){ resolve([]); });
+      })();
+    });
+  }
+
+  function fromDataTransfer(dt, done){
+    var items=dt.items;
+    if(!items || !items.length || !items[0].webkitGetAsEntry){
+      done(fromFileList(dt.files,false));
+      return;
+    }
+    var roots=[];
+    for(var i=0;i<items.length;i++){
+      var en = items[i].kind==='file' && items[i].webkitGetAsEntry ? items[i].webkitGetAsEntry() : null;
+      if(en) roots.push(en);
+    }
+    if(!roots.length){ done(fromFileList(dt.files,false)); return; }
+    Promise.all(roots.map(function(en){ return walkEntry(en, ''); })).then(function(lists){
+      var flat=[];
+      lists.forEach(function(l){ flat=flat.concat(l); });
+      done(flat);
+    });
   }
 
   if(bu && fi){
     bu.addEventListener('click', function(){ fi.click(); });
     fi.addEventListener('change', function(){
-      if(fi.files && fi.files.length) upload(fi.files);
+      if(fi.files && fi.files.length) upload(fromFileList(fi.files,false));
     });
+    if(bdu && di){
+      bdu.addEventListener('click', function(){ di.click(); });
+      di.addEventListener('change', function(){
+        if(di.files && di.files.length) upload(fromFileList(di.files,true));
+      });
+    }
     var card=document.querySelector('.card');
     ['dragenter','dragover'].forEach(function(t){
       card.addEventListener(t, function(e){ e.preventDefault(); card.classList.add('drop'); });
@@ -517,7 +737,10 @@ PAGE_JS = r"""
       card.addEventListener(t, function(e){ e.preventDefault(); card.classList.remove('drop'); });
     });
     card.addEventListener('drop', function(e){
-      if(e.dataTransfer && e.dataTransfer.files.length) upload(e.dataTransfer.files);
+      if(!e.dataTransfer) return;
+      fromDataTransfer(e.dataTransfer, function(items){
+        if(items.length) upload(items);
+      });
     });
   }
 })();
@@ -947,6 +1170,9 @@ h1{{font-size:16px;margin:0 0 8px}}p{{margin:0;color:#8a919e;font-size:13px}}</s
         reader = LimitedReader(self.rfile, length)
         parser = MultipartParser(reader, boundary)
         saved: list[str] = []
+        failed: list[str] = []
+        made_dirs: list[str] = []
+        pending_rel = ""
         if not parser.begin():
             self._send_json(400, {"ok": False, "error": "没有收到文件内容"})
             return 400
@@ -954,18 +1180,33 @@ h1{{font-size:16px;margin:0 0 8px}}p{{margin:0;color:#8a919e;font-size:13px}}</s
             while True:
                 part = parser.headers()
                 filename = part.get("filename")
+                field = part.get("name") or ""
                 if not filename:
-                    state = parser.stream_to(_NullSink())
+                    if field == "rel":
+                        sink = _TextSink(1024)
+                        state = parser.stream_to(sink)
+                        pending_rel = "" if sink.overflow else sink.value
+                    else:
+                        state = parser.stream_to(_NullSink())
                 else:
                     base = os.path.basename(filename.replace("\\", "/"))
                     clean = clean_name(base)
+                    dest_dir = target_dir
+                    if clean is not None and pending_rel:
+                        sub = self._ensure_subdir(target_dir, pending_rel, made_dirs)
+                        if sub is None:
+                            failed.append(f"{pending_rel}/{base}")
+                            clean = None      # 目录无法创建，这一项跳过，不落到根目录
+                        else:
+                            dest_dir = sub
                     if clean is None:
                         state = parser.stream_to(_NullSink())
                     else:
-                        dest = unique_path(target_dir, clean)
+                        dest = unique_path(dest_dir, clean)
                         with open(dest, "wb") as handle:
                             state = parser.stream_to(handle)
                         saved.append(os.path.basename(dest))
+                    pending_rel = ""
                 if state == "end":
                     break
         except OSError as exc:
@@ -974,9 +1215,50 @@ h1{{font-size:16px;margin:0 0 8px}}p{{margin:0;color:#8a919e;font-size:13px}}</s
         finally:
             reader.skip_all()
 
-        self.server.note_ops(f"上传 {len(saved)} 个文件", self.client_address[0])
-        self._send_json(200, {"ok": True, "count": len(saved), "files": saved})
+        self.server.note_ops(
+            f"上传 {len(saved)} 个文件" + (f"（{len(made_dirs)} 个文件夹）" if made_dirs else ""),
+            self.client_address[0],
+        )
+        self._send_json(200, {
+            "ok": True,
+            "count": len(saved),
+            "files": saved[:200],
+            "dirs": made_dirs[:200],
+            "failed": failed[:200],
+        })
         return 200
+
+    def _ensure_subdir(self, root: str, rel: str, made: list[str]) -> str | None:
+        """按相对路径创建（或复用）子目录；越界或名字非法返回 None。"""
+        rel = rel.replace("\\", "/").strip().strip("/")
+        if not rel:
+            return root
+        parts = [p for p in rel.split("/") if p not in ("", ".")]
+        if not parts or len(parts) > 32:
+            return None
+        cur = root
+        for piece in parts:
+            if piece == "..":
+                return None
+            clean = clean_name(piece)
+            if clean is None:
+                return None
+            cur = os.path.join(cur, clean)
+        real_root = os.path.realpath(root)
+        real_cur = os.path.realpath(cur)
+        if real_cur != real_root and not real_cur.startswith(real_root + os.sep):
+            return None
+        # 逐级创建，并把真正新建的层级都记下来（用于回报“新建 N 个文件夹”）
+        walked = root
+        try:
+            for piece in parts:
+                walked = os.path.join(walked, clean_name(piece) or piece)
+                if not os.path.isdir(walked):
+                    os.mkdir(walked)
+                    made.append(os.path.relpath(walked, root).replace(os.sep, "/"))
+        except OSError:
+            return None
+        return cur
 
     # -------- 目录列表 --------
 
@@ -1052,8 +1334,10 @@ h1{{font-size:16px;margin:0 0 8px}}p{{margin:0;color:#8a919e;font-size:13px}}</s
             toolbar.append('<button class="btn" id="btnZip" disabled>打包下载</button>')
             if writable:
                 toolbar.append('<button class="btn danger" id="btnDel" disabled>删除</button>')
-                toolbar.append('<button class="btn primary" id="btnUp">上传</button>')
+                toolbar.append('<button class="btn primary" id="btnUp">上传文件</button>')
+                toolbar.append('<button class="btn" id="btnDirUp">上传文件夹</button>')
                 toolbar.append('<input type="file" id="file" multiple hidden>')
+                toolbar.append('<input type="file" id="dir" multiple hidden webkitdirectory directory>')
             bar = f'<div class="bar">{"".join(toolbar)}</div>'
             progress = ('<div class="prog" id="prog" hidden><div class="track">'
                         '<div id="bar"></div></div><span id="ptxt"></span></div>')
@@ -1226,6 +1510,30 @@ class _NullSink:
         return
 
 
+class _TextSink:
+    """接住小的文本字段（如上传目录里的 rel），超过上限就丢弃多余部分。"""
+
+    def __init__(self, limit: int = 4096):
+        self.limit = limit
+        self.buf = bytearray()
+        self.overflow = False
+
+    def write(self, data) -> int:
+        room = self.limit - len(self.buf)
+        if room > 0:
+            self.buf += data[:room]
+        if len(data) > room:
+            self.overflow = True
+        return len(data)
+
+    def flush(self) -> None:
+        return
+
+    @property
+    def value(self) -> str:
+        return bytes(self.buf).decode("utf-8", "replace")
+
+
 # ---------------------------------------------------------------- 服务器
 
 class LanShareServer(ThreadingHTTPServer):
@@ -1353,9 +1661,13 @@ def print_banner(port: int, root: str, is_file: bool, access_key: str,
     if wildcard:
         print("  本机访问:  http://127.0.0.1:{}{}".format(port, suffix))
         if ips:
-            print("  局域网访问（发这个给其它设备）:")
-            for ip in ips:
-                print(f"             http://{ip}:{port}/{suffix}")
+            print("  局域网访问（发这个给其它设备，任一地址都能用）:")
+            urls = [f"http://{ip}:{port}/{suffix}" for ip, _ in ips]
+            width = max(len(u) for u in urls)
+            for (ip, label), url in zip(ips, urls):
+                print(f"    {url.ljust(width)}   {label}".rstrip())
+            if len(ips) > 1:
+                print("    （同时有有线和无线，谁连哪个网络就用哪个地址）")
         else:
             print("  未检测到局域网地址，请确认已连上 Wi-Fi 或网线")
     else:
