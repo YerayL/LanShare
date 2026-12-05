@@ -1,0 +1,17 @@
+[package]
+name = "lanshare"
+version = "2.0.0"
+edition = "2021"
+description = "局域网文件共享服务（Rust 版）"
+
+[[bin]]
+name = "LanShare"
+path = "src/main.rs"
+
+# 极限优化：全量 LTO + 单代码单元 + 符号剥离
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
