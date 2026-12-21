@@ -1,7 +1,7 @@
-import http.client, json, os, shutil, socket, subprocess, sys, tempfile, time, uuid
+import http.client, json, os, shutil, socket, subprocess, sys, time, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.join(tempfile.gettempdir(), "lsdir_t")
+ROOT = os.path.join(HERE, "_tdir")
 
 
 def multipart(parts):
@@ -29,13 +29,7 @@ def wait(port, timeout=30):
 
 
 def main():
-    target = (sys.argv[1] if len(sys.argv) > 1 else "py").lower()
-    if target == "py":
-        cmd = [sys.executable, os.path.join(HERE, "lan_share.py")]
-    elif target == "exe":
-        cmd = [os.path.join(HERE, "LanShare.exe")]
-    else:
-        cmd = [os.path.join(HERE, "..", "LanShare-rs", "target", "release", "LanShare.exe")]
+    cmd = [os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.1-rust.exe"))]
     port = 9101
     for p in (port, port + 1, port + 2):
         try:
@@ -45,7 +39,7 @@ def main():
             pass
     shutil.rmtree(ROOT, ignore_errors=True)
     os.makedirs(ROOT)
-    srv = subprocess.Popen(cmd + [ROOT, str(port), "--quiet"],
+    srv = subprocess.Popen(cmd + ["--bind", "127.0.0.1", ROOT, str(port), "--quiet"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
     ok = 0
     bad = 0

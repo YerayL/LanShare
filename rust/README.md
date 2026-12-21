@@ -38,20 +38,6 @@
 地址来自 `GetAdaptersInfo`，取的是每张网卡当前的 IPv4，已过滤 127.x 与 169.254.x（未拿到
 DHCP 时的临时地址），默认出口那条排在最前。
 
-## 性能（本机实测，2026-12-05）
-
-| 指标 | Rust 2.1 | Python 版 exe 2.1 |
-|---|---|---|
-| 单文件体积 | **0.42 MB**（439,808 字节） | 7.92 MB |
-| 启动到可访问（9 次中位数） | **232 ms** | 1461 ms |
-| 空载私有内存 | **2.2 MB**（工作集 8.5 MB） | 2.5 MB（工作集 10.2 MB） |
-
-> 工作集里大头是系统 DLL 的共享映射页，判真实占用看私有提交。
-> 启动时间是"进程创建到端口可连接"，这台机器上两版都受杀毒软件实时扫描影响，
-> 相对差距比绝对值更有参考意义。
-> 吞吐方面回环测试受内存带宽限制，真实千兆局域网瓶颈在网卡（约 110 MB/s），
-> 两版的差距体现在常驻内存、启动速度和并发时的 CPU 占用。
-
 ## 用法
 
 ```
@@ -77,7 +63,7 @@ LanShare.exe "D:\共享" 9000 --key 1234 --quiet
 LanShare.exe "D:\共享" 9000 --readonly
 ```
 
-## 接口（前后端约定，Python 版完全一致）
+## 接口
 
 | 方法与路径 | 作用 |
 |---|---|
@@ -119,19 +105,21 @@ cargo build --release
 产物在 `target\release\LanShare.exe`。`Cargo.toml` 已开 `opt-level=3`、`lto="fat"`、
 `codegen-units=1`、`strip=true`、`panic="abort"`，编译无 warning。
 
-## 测试情况
+## 回归测试
 
-- 功能回归 **82 项全通过**：列表 UI、单文件下载、三种 Range、文件夹打包（深层目录/
-  空目录/多选/中文名/3 MB 文件 MD5 校验）、打包参数校验（400/404/穿越）、上传（多文件/
-  同名加序号/子目录/`../evil.txt` 净化/20 MB 大文件 MD5）、改名、软删除、批量删除、
-  异常请求、打包后连接复用、只读模式
-- 补充 **11 项全通过**：keep-alive 连续 3 次、中文名下载 MD5、`filename*`、favicon 204、
-  两种路径穿越、8 路并发、单文件模式三种行为
-- 文件夹上传 **13 项全通过**：多级目录建目录、根目录文件、`../escape` 被拦、
-  同名不覆盖、`failed` 回报、页面含文件夹选择控件
-- **ZIP64 实测**：4.00 GB + 12345 字节的文件打包，Python `zipfile` 校验
-  `file_size=4294979641`、`testzip()` 返回 None（CRC 全量正确），用时 14.1 s
-- 以上测试对 Python 脚本、Python exe、Rust exe 三档跑，结果一致
+在仓库根目录执行下列脚本，目标为 `dist/LanShare-2.1-rust.exe`。测试只监听本机回环地址。
+测试工具需要 Python 3，运行 LanShare 本身无需安装 Python。
+
+```bat
+python rust/tests/features.py
+python rust/tests/extra.py
+python rust/tests/directory.py
+python rust/tests/zip64.py
+```
+
+前三组分别覆盖 82 项基础功能、11 项并发与单文件等补充场景、13 项文件夹上传行为。
+最后一组要写入一个超过 4 GiB 的文件和对应的 ZIP，需额外预留约 9 GiB 空间。
+它检查解压后的文件大小和全部条目的 CRC。
 
 ## 已知限制
 

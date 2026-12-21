@@ -2,7 +2,7 @@
 import os, shutil, socket, subprocess, sys, time, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RS = os.path.join(os.path.dirname(HERE), "LanShare-rs", "target", "release", "LanShare.exe")
+RS = os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.1-rust.exe"))
 ROOT = os.path.join(HERE, "_t3")
 PORT = 8911
 BIG = 4 * 1024 * 1024 * 1024 + 12345   # 4.00 GB + 12 KB
@@ -31,7 +31,7 @@ def main():
         f.write(b"\x5a" * 1024)
     print(f"  用时 {time.time()-t0:.1f}s，大小 {os.path.getsize(target)}")
 
-    p = subprocess.Popen([RS, ROOT, str(PORT), "--quiet"], stdout=subprocess.DEVNULL,
+    p = subprocess.Popen([RS, "--bind", "127.0.0.1", ROOT, str(PORT), "--quiet"], stdout=subprocess.DEVNULL,
                          stderr=subprocess.STDOUT, cwd=HERE)
     if not wait_port(PORT):
         print("启动失败"); p.kill(); return 1

@@ -1,4 +1,4 @@
-"""LanShare 2.0 功能回归测试（Python 版 / Rust 版通用，通过 --exe 切换）"""
+"""LanShare Windows Rust 版功能回归测试"""
 import hashlib
 import http.client
 import io
@@ -13,8 +13,7 @@ import uuid
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PY = os.path.join(HERE, "lan_share.py")
-RUST = os.path.join(os.path.dirname(HERE), "LanShare-rs", "target", "release", "LanShare.exe")
+RUST = os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.1-rust.exe"))
 
 ROOT = os.path.join(HERE, "_t")
 PORT = 8711
@@ -126,17 +125,17 @@ def kill_tree(proc):
 def run_suite(label, cmd, port, writable=True):
     print(f"\n########## {label} ##########")
     prepare()
-    proc = subprocess.Popen(cmd + [ROOT, str(port)], stdout=open(os.path.join(HERE, "_srv.log"), "ab"),
+    proc = subprocess.Popen(cmd + ["--bind", "127.0.0.1", ROOT, str(port)], stdout=open(os.path.join(HERE, "_srv.log"), "ab"),
                             stderr=subprocess.STDOUT, cwd=HERE)
     if not wait_port(port):
-        print("服务未启动")
         proc.kill()
-        return
+        raise RuntimeError("服务未启动")
     try:
         suite(port, writable)
         suite_readonly(port, writable)
     finally:
         kill_tree(proc)
+        shutil.rmtree(ROOT, ignore_errors=True)
 
 
 def suite(port, writable):
@@ -300,17 +299,8 @@ def suite_readonly(port, writable):
 
 
 def main():
-    which = sys.argv[1] if len(sys.argv) > 1 else "py"
-    if which == "py":
-        run_suite("Python 版", [sys.executable, PY], 8711, True)
-        run_suite("Python 版（只读）", [sys.executable, PY, "--readonly"], 8712, False)
-    elif which == "exe":
-        exe = os.path.join(HERE, "LanShare.exe")
-        run_suite("Python exe", [exe], 8731, True)
-        run_suite("Python exe（只读）", [exe, "--readonly"], 8732, False)
-    else:
-        run_suite("Rust 版", [RUST], 8721, True)
-        run_suite("Rust 版（只读）", [RUST, "--readonly"], 8722, False)
+    run_suite("Rust 版", [RUST], 8721, True)
+    run_suite("Rust 版（只读）", [RUST, "--readonly"], 8722, False)
 
     print("\n" + "=" * 50)
     print(f"结果: {passed} 通过 / {failed} 失败")

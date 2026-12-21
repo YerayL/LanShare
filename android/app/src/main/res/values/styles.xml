@@ -1,0 +1,70 @@
+<resources>
+    <color name="page_background">#F4F8F6</color>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:windowBackground">@color/page_background</item>
+        <item name="android:colorAccent">#00796B</item>
+        <item name="android:colorPrimaryDark">#07574F</item>
+        <item name="android:navigationBarColor">#07574F</item>
+        <item name="android:textColorPrimary">#142F2C</item>
+    </style>
+    <style name="Row">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:orientation">horizontal</item>
+    </style>
+    <style name="Column" parent="Row">
+        <item name="android:orientation">vertical</item>
+    </style>
+    <style name="Card" parent="Column">
+        <item name="android:layout_marginTop">16dp</item>
+        <item name="android:background">@drawable/card</item>
+        <item name="android:padding">16dp</item>
+    </style>
+    <style name="Label">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textColor">#142F2C</item>
+    </style>
+    <style name="Title" parent="Label">
+        <item name="android:textSize">18sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="Note" parent="Label">
+        <item name="android:textColor">#506762</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:lineSpacingExtra">3dp</item>
+    </style>
+    <style name="Action" parent="Title">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">54dp</item>
+        <item name="android:layout_marginTop">20dp</item>
+        <item name="android:background">@drawable/primary</item>
+        <item name="android:stateListAnimator">@null</item>
+        <item name="android:textColor">#FFFFFF</item>
+    </style>
+    <style name="Secondary" parent="SmallAction">
+        <item name="android:layout_weight">1</item>
+    </style>
+    <style name="SmallAction" parent="Action">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:layout_marginTop">0dp</item>
+        <item name="android:background">@drawable/soft</item>
+        <item name="android:textColor">#006356</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+    <style name="Field" parent="Label">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:padding">12dp</item>
+        <item name="android:background">@drawable/field</item>
+        <item name="android:textColorHint">#59716C</item>
+        <item name="android:textSize">16sp</item>
+    </style>
+</resources>

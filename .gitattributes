@@ -3,8 +3,10 @@
 
 # Windows 批处理必须逐字节保持 CRLF：cmd 解析 goto/call 标签对 LF 很敏感，
 # 而 GitHub 的 raw / Download ZIP 不保证按 eol 转换，所以这里干脆关掉文本转换
-*.bat -text
-*.cmd -text
+*.bat -text whitespace=cr-at-eol
+*.cmd -text whitespace=cr-at-eol
 
 # 可执行文件保持原样
 *.exe binary
+*.apk binary
+*.jar binary

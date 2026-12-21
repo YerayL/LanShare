@@ -1,0 +1,81 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/page" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:fillViewport="true"
+    android:fitsSystemWindows="true">
+    <LinearLayout style="@style/Column" android:padding="16dp"
+        android:gravity="top" android:focusableInTouchMode="true">
+
+        <LinearLayout style="@style/Row" android:layout_marginBottom="2dp">
+            <ImageView android:layout_width="40dp" android:layout_height="40dp"
+                android:src="@drawable/mark" android:importantForAccessibility="no"/>
+            <TextView style="@style/Title" android:layout_width="0dp" android:layout_weight="1"
+                android:layout_marginStart="10dp" android:text="@string/brand" android:textSize="23sp"/>
+            <TextView android:id="@+id/status" style="@style/Note" android:background="@drawable/soft"
+                android:paddingLeft="12dp" android:paddingRight="12dp" android:paddingTop="6dp"
+                android:paddingBottom="6dp" android:textColor="#006454" android:text="@string/idle"/>
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/config" style="@style/Column">
+            <LinearLayout style="@style/Card">
+                <LinearLayout style="@style/Row">
+                    <ImageView android:layout_width="38dp" android:layout_height="38dp"
+                        android:src="@drawable/folder" android:importantForAccessibility="no"/>
+                    <LinearLayout style="@style/Column" android:layout_marginStart="12dp">
+                        <TextView android:id="@+id/selection" style="@style/Title"
+                            android:text="@string/select" android:maxLines="2" android:ellipsize="middle"/>
+                        <TextView android:id="@+id/selectionNote" style="@style/Note"
+                            android:layout_marginTop="3dp" android:text="@string/select_note"/>
+                    </LinearLayout>
+                </LinearLayout>
+                <LinearLayout style="@style/Row" android:layout_marginTop="14dp">
+                    <Button android:id="@+id/folder" style="@style/Secondary" android:text="@string/folder"/>
+                    <Button android:id="@+id/file" style="@style/Secondary" android:text="@string/file"
+                        android:layout_marginStart="10dp"/>
+                </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout style="@style/Card">
+                <TextView style="@style/Title" android:text="@string/settings"/>
+                <LinearLayout style="@style/Row" android:layout_marginTop="16dp">
+                    <TextView style="@style/Label" android:layout_width="72dp"
+                        android:labelFor="@+id/port" android:text="@string/port"/>
+                    <EditText android:id="@id/port" style="@style/Field"
+                        android:inputType="number" android:maxLength="5" android:importantForAutofill="no"/>
+                </LinearLayout>
+                <LinearLayout style="@style/Row" android:layout_marginTop="12dp">
+                    <TextView style="@style/Label" android:layout_width="72dp"
+                        android:text="@string/key"/>
+                    <EditText android:id="@+id/key" android:importantForAutofill="no" style="@style/Field"
+                        android:inputType="textVisiblePassword|textNoSuggestions" android:maxLength="48"
+                        android:hint="@string/optional" android:imeOptions="actionDone"/>
+                    <Button android:id="@+id/refresh" style="@style/SmallAction" android:text="@string/random"
+                        android:layout_marginStart="8dp" android:layout_width="wrap_content" android:minWidth="60dp"/>
+                </LinearLayout>
+                <Switch android:id="@+id/readonly" style="@style/Label" android:layout_width="match_parent"
+                    android:layout_marginTop="10dp" android:minHeight="48dp" android:checked="true"
+                    android:text="@string/readonly"/>
+                <TextView android:id="@+id/access" style="@style/Note"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/live" style="@style/Card" android:visibility="gone"
+            android:gravity="center_horizontal">
+            <TextView android:id="@+id/title" style="@style/Title" android:maxLines="2"
+                android:ellipsize="middle" android:gravity="center"/>
+            <TextView android:id="@+id/accessLive" style="@style/Note" android:layout_marginTop="4dp"/>
+            <ImageView android:id="@+id/qr" android:layout_width="186dp" android:layout_height="186dp"
+                android:contentDescription="@string/qr" android:layout_marginTop="6dp"/>
+            <TextView android:id="@+id/instructions" style="@style/Note" android:gravity="center"/>
+            <LinearLayout android:id="@+id/links" style="@style/Column" android:layout_marginTop="12dp"/>
+            <LinearLayout android:id="@+id/sendRow" style="@style/Row" android:layout_marginTop="12dp">
+                <Button android:id="@+id/copy" style="@style/Secondary" android:text="@string/copy"/>
+                <Button android:id="@+id/send" style="@style/Secondary" android:text="@string/send"
+                    android:layout_marginStart="10dp"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <Button android:id="@+id/toggle" style="@style/Action" android:text="@string/start"/>
+        <TextView android:id="@+id/hint" style="@style/Note" android:layout_marginTop="12dp"
+            android:layout_gravity="center_horizontal" android:gravity="center" android:text="@string/safety"/>
+    </LinearLayout>
+</ScrollView>

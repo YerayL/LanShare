@@ -1,22 +1,24 @@
-# Rust 构建产物
-rust/target/
-!rust/Cargo.lock
+# Android
+.gradle/
+build/
+local.properties
+*.jks
+*.p12
+*.keystore
+*.dpapi
+*.idsig
 
-# 测试临时数据
-python/_t/
-python/_t2/
-python/_t3/
-python/_srv.log
+# Rust 与回归测试
+rust/target/
+rust/tests/_t*/
+rust/tests/_t3.zip
+rust/tests/_srv.log
 __pycache__/
 *.pyc
 
-# PyInstaller
-build/
-dist_py/
-*.spec
-
-# 编辑器 / 系统
+# 编辑器与系统
 .vscode/
 .idea/
+*.iml
 Thumbs.db
 desktop.ini

@@ -1,0 +1,23 @@
+<resources>
+    <string name="brand" translatable="false">LanShare</string>
+    <string name="mode_summary">%1$s  ·  %2$s</string>
+    <string name="key_display">口令 %1$s</string>
+    <string name="address" translatable="false">http://%1$s:%2$s/</string>
+    <string name="idle">未共享</string>
+    <string name="select">选择共享内容</string>
+    <string name="select_note">仅共享你选中的文件夹或文件</string>
+    <string name="folder">选文件夹</string>
+    <string name="file">选单个文件</string>
+    <string name="settings">访问设置</string>
+    <string name="port">端口</string>
+    <string name="key">口令</string>
+    <string name="optional">留空免口令</string>
+    <string name="random">随机</string>
+    <string name="readonly">只读模式</string>
+    <string name="qr">共享地址二维码</string>
+    <string name="copy">复制链接</string>
+    <string name="send">发送链接</string>
+    <string name="start">开始共享</string>
+    <string name="stop">停止共享</string>
+    <string name="safety">两台设备需连接同一局域网。HTTP 传输未加密，请只在可信网络使用。</string>
+</resources>

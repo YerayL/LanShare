@@ -2,8 +2,7 @@
 import hashlib, http.client, os, shutil, socket, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PY = os.path.join(HERE, "lan_share.py")
-RS = os.path.join(os.path.dirname(HERE), "LanShare-rs", "target", "release", "LanShare.exe")
+RS = os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.1-rust.exe"))
 ROOT = os.path.join(HERE, "_t2")
 
 passed = failed = 0
@@ -40,9 +39,9 @@ def prepare():
 def run(label, cmd, port):
     print(f"\n===== {label} =====")
     prepare()
-    p = subprocess.Popen(cmd + [ROOT, str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, cwd=HERE)
+    p = subprocess.Popen(cmd + ["--bind", "127.0.0.1", ROOT, str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, cwd=HERE)
     if not wait_port(port):
-        print("启动失败"); p.kill(); return
+        p.kill(); raise RuntimeError("启动失败")
     try:
         # HEAD
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
@@ -104,9 +103,9 @@ def run(label, cmd, port):
     # 单文件模式
     port2 = port + 1
     single = os.path.join(ROOT, "a.txt")
-    p = subprocess.Popen(cmd + [single, str(port2)], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, cwd=HERE)
+    p = subprocess.Popen(cmd + ["--bind", "127.0.0.1", single, str(port2)], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, cwd=HERE)
     if not wait_port(port2):
-        print("单文件模式启动失败"); p.kill(); return
+        p.kill(); raise RuntimeError("单文件模式启动失败")
     try:
         c = http.client.HTTPConnection("127.0.0.1", port2, timeout=30)
         c.request("GET", "/"); r6 = c.getresponse(); d = r6.read()
@@ -128,11 +127,10 @@ def run(label, cmd, port):
 
 
 def main():
-    which = sys.argv[1] if len(sys.argv) > 1 else "py"
-    if which == "py":
-        run("Python 版补充测试", [sys.executable, PY], 8811)
-    else:
+    try:
         run("Rust 版补充测试", [RS], 8821)
+    finally:
+        shutil.rmtree(ROOT, ignore_errors=True)
     print(f"\n结果: {passed} 通过 / {failed} 失败")
     if FAILS: print("失败: " + ", ".join(FAILS))
     return 0 if failed == 0 else 1
