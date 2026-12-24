@@ -10,3 +10,5 @@
 *.exe binary
 *.apk binary
 *.jar binary
+*.ico binary
+*.png binary

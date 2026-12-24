@@ -11,9 +11,11 @@ import sys
 import time
 import uuid
 import zipfile
+from pathlib import Path
+from urllib.parse import quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RUST = os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.1-rust.exe"))
+RUST = os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.3-windows.exe"))
 
 ROOT = os.path.join(HERE, "_t")
 PORT = 8711
@@ -40,7 +42,10 @@ def conn(port=None):
 
 def req(method, path, body=None, headers=None, port=None):
     c = conn(port)
-    c.request(method, path, body=body, headers=headers or {})
+    headers = dict(headers or {})
+    if method == "POST":
+        headers["X-LanShare"] = "1"
+    c.request(method, path, body=body, headers=headers)
     r = c.getresponse()
     data = r.read()
     h = {k.lower(): v for k, v in r.getheaders()}
@@ -113,7 +118,6 @@ def zip_entries(data):
 
 
 def kill_tree(proc):
-    """PyInstaller 单文件 exe 会派生真正的服务子进程，必须按进程树杀。"""
     subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -125,7 +129,7 @@ def kill_tree(proc):
 def run_suite(label, cmd, port, writable=True):
     print(f"\n########## {label} ##########")
     prepare()
-    proc = subprocess.Popen(cmd + ["--bind", "127.0.0.1", ROOT, str(port)], stdout=open(os.path.join(HERE, "_srv.log"), "ab"),
+    proc = subprocess.Popen(cmd + ["--bind", "127.0.0.1", ROOT, str(port)], stdout=subprocess.DEVNULL,
                             stderr=subprocess.STDOUT, cwd=HERE)
     if not wait_port(port):
         proc.kill()
@@ -142,11 +146,30 @@ def suite(port, writable):
     print("\n[1] 基础下载仍正常")
     st, h, body = req("GET", "/", port=port)
     check("列表 200", st == 200, st)
-    text = body.decode("utf-8", "replace")
-    check("列表含多选复选框", 'class="ck"' in text)
-    check("列表含打包下载按钮", 'btnZip' in text)
-    check("列表含上传按钮", ('id="btnUp"' in text) == writable, writable)
-    check("列表隐藏回收站", 'data-p="/.lanshare_trash"' not in text)
+    shared = Path(HERE).parents[1] / "android/app/src/main/assets/index.html"
+    check("内嵌网页与 Android 共用同一份资源", body == shared.read_bytes())
+    check("网页不嵌入设备文件名", b"big.bin" not in body)
+    st, h, body = req("GET", "/__api/list?p=/", port=port)
+    listing = json.loads(body)
+    entries = {entry["name"]: entry for entry in listing["items"]}
+    check("目录返回 JSON", st == 200 and h["content-type"].startswith("application/json"))
+    check("目录权限与启动参数一致", listing["readonly"] != writable and listing["canTrash"] == writable)
+    check("中文目录与文件可区分", entries["子目录"]["dir"] and not entries["中文文件名 测试.txt"]["dir"])
+    meta = entries["big.bin"]
+    check("字节数和毫秒时间戳", meta["size"] == os.path.getsize(os.path.join(ROOT, "big.bin"))
+          and abs(meta["modified"] - os.path.getmtime(os.path.join(ROOT, "big.bin")) * 1000) < 2)
+    sub = quote("/子目录")
+    st, _, body = req("GET", "/__api/list?p=" + sub, port=port)
+    check("子目录列表", st == 200 and {item["name"] for item in json.loads(body)["items"]}
+          == {"inner.txt", "更深一层"})
+    st, h, _ = req("GET", sub + "/", port=port)
+    check("原目录链接重定向", st == 302 and h.get("location") == "/?p=" + sub)
+    st, _, body = req("GET", "/f?p=" + sub + "/inner.txt", port=port)
+    check("网页下载路径", st == 200 and body == b"inner")
+    st, h, body = req("GET", "/f?p=/big.bin", headers={"Range": "bytes=-6"}, port=port)
+    check("网页下载支持尾部 Range", st == 206 and len(body) == 6 and "content-range" in h)
+    st, h, body = req("GET", "/f?p=/big.bin", headers={"Range": "bytes=999999999-"}, port=port)
+    check("越界 Range 返回 416", st == 416 and h.get("content-range") == "bytes */" + str(meta["size"]))
 
     st, h, body = req("GET", "/big.bin", port=port)
     size = os.path.getsize(os.path.join(ROOT, "big.bin"))
@@ -215,8 +238,18 @@ def suite(port, writable):
     st, j = upload("/%E5%AD%90%E7%9B%AE%E5%BD%95", [("sub.txt", b"in sub")], port)
     check("上传到子目录", st == 200 and os.path.exists(os.path.join(ROOT, "子目录", "sub.txt")), j)
     st, j = upload("/", [("../evil.txt", b"x")], port)
-    check("上传名带路径被净化", not os.path.exists(os.path.join(os.path.dirname(ROOT), "evil.txt")),
-          j)
+    check("上传名带路径被拒绝", j.get("count") == 0 and "../evil.txt" in j["failed"])
+    st, j = upload("/", [("a;b+1.txt", b"semi")], port)
+    st, _, body = req("GET", "/f?p=/a%3Bb%2B1.txt", port=port)
+    check("分号和加号文件名", j.get("files") == ["a;b+1.txt"] and st == 200 and body == b"semi")
+    boundary = "boundaryXYZ"
+    header = b'--boundaryXYZ\r\nContent-Disposition: form-data; name="f"; filename="binary"\r\n\r\n'
+    marker = b"payload\r\n--boundaryXYZ-not-a-delimiter"
+    ctype = {"Content-Type": "multipart/form-data; boundary=" + boundary}
+    st, _, _ = req("POST", "/__api/upload", header + marker + b"\r\n--boundaryXYZ--\r\n", ctype, port)
+    check("分隔符前缀出现在正文时不截断", st == 200 and Path(ROOT, "binary").read_bytes() == marker)
+    st, _, _ = req("POST", "/__api/upload", header + b"partial", ctype, port)
+    check("上传不完整时清理残留", st >= 400 and not Path(ROOT, "binary (2)").exists())
     # 大文件上传（20 MB）
     blob = os.urandom(20 * 1024 * 1024)
     st, j = upload("/", [("large.bin", blob)], port)
@@ -249,10 +282,11 @@ def suite(port, writable):
     check("回收站里有文件",
           os.path.isdir(trash) and any("large.bin" in n for n in os.listdir(trash)),
           os.listdir(trash) if os.path.isdir(trash) else "no trash")
-    st, h, body = req("GET", "/", port=port)
-    check("回收站不出现在列表",
-          'data-p="/.lanshare_trash"' not in body.decode("utf-8", "replace"))
-
+    st, _, body = req("GET", "/__api/list", port=port)
+    check("回收站不出现在列表", st == 200 and TRASH not in {e["name"] for e in json.loads(body)["items"]})
+    for path in ["/__api/list?p=/", "/__api/zip?p=/", "/f?p=/", "/"]:
+        st, _, _ = req("GET", path + TRASH.upper(), port=port)
+        check("回收站不能通过 " + path + " 访问", st == 403)
     os.makedirs(os.path.join(ROOT, "del_dir", "sub"), exist_ok=True)
     with open(os.path.join(ROOT, "del_dir", "sub", "x.txt"), "w") as f:
         f.write("x")
@@ -290,12 +324,12 @@ def suite(port, writable):
 def suite_readonly(port, writable):
     if writable:
         return
-    print("\n[12] 只读模式页面")
-    st, h, body = req("GET", "/", port=port)
-    text = body.decode("utf-8", "replace")
-    check("只读页无上传按钮", 'id="btnUp"' not in text)
-    check("只读页无删除按钮", 'id="btnDel"' not in text)
-    check("只读页提示", "只读模式" in text)
+    print("\n[12] 只读共享")
+    st, _, body = req("GET", "/__api/list", port=port)
+    items = {e["name"] for e in json.loads(body)["items"]}
+    check("写请求没有修改文件", st == 200 and "big.bin" in items and "a.txt" not in items and "x.bin" not in items)
+    st, _, body = req("GET", "/f?p=/big.bin", headers={"Range": "bytes=1-4"}, port=port)
+    check("仍可下载", st == 206 and body == Path(ROOT, "big.bin").read_bytes()[1:5])
 
 
 def main():

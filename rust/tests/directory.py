@@ -29,7 +29,7 @@ def wait(port, timeout=30):
 
 
 def main():
-    cmd = [os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.1-rust.exe"))]
+    cmd = [os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.3-windows.exe"))]
     port = 9101
     for p in (port, port + 1, port + 2):
         try:
@@ -56,7 +56,7 @@ def main():
             ("../escape", "evil.txt", b"EVIL"),
         ])
         conn.request("POST", "/__api/upload?d=/", body=body,
-                     headers={"Content-Type": f"multipart/form-data; boundary={boundary}",
+                     headers={"X-LanShare": "1", "Content-Type": f"multipart/form-data; boundary={boundary}",
                               "Content-Length": str(len(body))})
         r = conn.getresponse(); j = json.loads(r.read())
         checks = [
@@ -73,7 +73,7 @@ def main():
         # 2) 同名不覆盖（子目录里再传一次 1.txt）
         boundary, body = multipart([("相册/2026", "1.txt", b"NEW")])
         conn.request("POST", "/__api/upload?d=/", body=body,
-                     headers={"Content-Type": f"multipart/form-data; boundary={boundary}",
+                     headers={"X-LanShare": "1", "Content-Type": f"multipart/form-data; boundary={boundary}",
                               "Content-Length": str(len(body))})
         r = conn.getresponse(); j = json.loads(r.read())
         checks += [
@@ -81,13 +81,19 @@ def main():
             ("原文件未被覆盖", open(os.path.join(ROOT, "相册", "2026", "1.txt"), "rb").read() == b"AAA"),
         ]
 
-        # 3) 目录列表页有上传文件夹按钮
-        conn.request("GET", "/")
+        # 3) 浏览器使用的目录接口应能找到刚上传的文件。
+        from urllib.parse import quote
+        target = quote("/相册/2026")
+        conn.request("GET", "/__api/list?p=" + target)
+        listing = json.loads(conn.getresponse().read())
+        conn.request("GET", "/f?p=" + target + "/1%20%282%29.txt")
+        duplicate = conn.getresponse().read()
+        conn.request("GET", "/?p=" + target)
         page = conn.getresponse().read().decode("utf-8")
         checks += [
-            ('页面有 btnDirUp', 'id="btnDirUp"' in page),
-            ('页面有 webkitdirectory', 'webkitdirectory' in page),
-            ('页面有 rel 字段', "fd.append('rel'" in page),
+            ("列表包含新旧文件", {x["name"] for x in listing["items"]} == {"1.txt", "1 (2).txt", "2.txt"}),
+            ("新文件可按实际名称下载", duplicate == b"NEW"),
+            ("页面有上传文件夹按钮", 'id="addFolder"' in page and "webkitdirectory" in page),
         ]
 
         for label, cond in checks:

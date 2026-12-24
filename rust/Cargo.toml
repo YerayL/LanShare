@@ -1,12 +1,26 @@
 [package]
 name = "lanshare"
-version = "2.1.0"
+version = "2.3.0"
 edition = "2021"
-description = "局域网文件共享服务（Rust 版）"
+description = "LanShare 局域网文件共享"
+license = "MIT"
 
 [[bin]]
 name = "LanShare"
 path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+qrcodegen = "1.8.0"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus",
+    "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_Console",
+    "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory",
+    "Win32_System_Ole", "Win32_UI_Controls", "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
 # 极限优化：全量 LTO + 单代码单元 + 符号剥离
 [profile.release]

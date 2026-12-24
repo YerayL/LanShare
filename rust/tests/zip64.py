@@ -2,7 +2,7 @@
 import os, shutil, socket, subprocess, sys, time, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RS = os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.1-rust.exe"))
+RS = os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.3-windows.exe"))
 ROOT = os.path.join(HERE, "_t3")
 PORT = 8911
 BIG = 4 * 1024 * 1024 * 1024 + 12345   # 4.00 GB + 12 KB
@@ -39,7 +39,8 @@ def main():
         print("下载打包结果…")
         t0 = time.time()
         s = socket.create_connection(("127.0.0.1", PORT), timeout=300)
-        s.sendall(b"GET /__api/zip?p=%2F%E5%A4%A7%E6%96%87%E4%BB%B6%E7%9B%AE%E5%BD%95 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        s.sendall((f"GET /__api/zip?p=%2F%E5%A4%A7%E6%96%87%E4%BB%B6%E7%9B%AE%E5%BD%95 HTTP/1.1\r\n"
+                   f"Host: 127.0.0.1:{PORT}\r\nConnection: close\r\n\r\n").encode("ascii"))
         # 手工解析 chunked
         buf = b""
         while b"\r\n\r\n" not in buf:

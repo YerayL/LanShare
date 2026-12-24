@@ -1,23 +1,16 @@
-//! LanShare 2.1 —— 局域网文件共享服务（Rust 版）
-//!
-//! 零第三方依赖，只使用标准库。设计取向：
-//!   * 内存极小：空载私有内存约 2 MB，每个连接只占一个 128 KB 读写缓冲
-//!   * 启动极快：没有解释器和自解压，进程起来就能监听
-//!   * 体积小：单文件两百多 KB，静态链接 CRT，拷到任何 x64 Windows 都能跑
-//!   * 流式收发：下载边读边发、打包边压边发、上传边收边落盘，文件不进内存
-//!   * 内存安全：所有路径、缓冲区由编译器保证，不存在越界读写
-//!
-//! 功能：目录浏览 / 单文件与大文件下载（Range 断点续传）/ 文件夹打包下载(ZIP) /
-//!       多选批量操作 / 上传（多文件、文件夹、拖拽）/ 重命名 / 删除（进回收站）/
-//!       中文文件名 / 访问口令 / 只读模式
+//! LanShare — 局域网文件共享。Windows 无参数启动图形界面，命令行复用同一服务。
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod gui;
+mod service;
 
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
-use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// 每个下载连接的读写缓冲。128 KB 在局域网千兆环境下能跑满带宽，
@@ -25,8 +18,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const BUF_SIZE: usize = 128 * 1024;
 const STACK_SIZE: usize = 192 * 1024;
 const DEFAULT_PORT: u16 = 8000;
-const SERVER_NAME: &str = "LanShare-rs/2.1";
-const VERSION: &str = "2.1";
+const SERVER_NAME: &str = "LanShare-rs/2.3";
+const VERSION: &str = "2.3";
 const TRASH_NAME: &str = ".lanshare_trash";
 const ZIP64_LIMIT: u64 = 0xFFFF_FFFF;
 const MAX_ZIP_ITEMS: usize = 2000;
@@ -49,7 +42,6 @@ struct SysTimeInfo {
 #[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
-    fn FileTimeToLocalFileTime(inft: *const u64, out: *mut u64) -> i32;
     fn FileTimeToSystemTime(inft: *const u64, out: *mut SysTimeInfo) -> i32;
 }
 
@@ -76,45 +68,6 @@ fn filetime_to_utc(ft: u64) -> Option<SysTimeInfo> {
 #[cfg(not(windows))]
 fn filetime_to_utc(_ft: u64) -> Option<SysTimeInfo> {
     None
-}
-
-/// FILETIME → "2021-03-11 20:14"（本地时区）
-#[cfg(windows)]
-fn format_local(ft: u64) -> String {
-    let mut local: u64 = 0;
-    let ok = unsafe { FileTimeToLocalFileTime(&ft, &mut local) };
-    if ok == 0 {
-        return "-".to_string();
-    }
-    match {
-        let mut st = SysTimeInfo {
-            year: 0,
-            month: 0,
-            dow: 0,
-            day: 0,
-            hour: 0,
-            minute: 0,
-            second: 0,
-            ms: 0,
-        };
-        let r = unsafe { FileTimeToSystemTime(&local, &mut st) };
-        if r == 0 {
-            None
-        } else {
-            Some(st)
-        }
-    } {
-        Some(st) => format!(
-            "{:04}-{:02}-{:02} {:02}:{:02}",
-            st.year, st.month, st.day, st.hour, st.minute
-        ),
-        None => "-".to_string(),
-    }
-}
-
-#[cfg(not(windows))]
-fn format_local(_ft: u64) -> String {
-    "-".to_string()
 }
 
 /// FILETIME → ZIP 用的 DOS 时间（(time, date)）
@@ -265,25 +218,6 @@ fn mime_of(name: &str) -> &'static str {
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         _ => "application/octet-stream",
-    }
-}
-
-fn file_icon(name: &str) -> &'static str {
-    let ext = match name.rsplit_once('.') {
-        Some((_, e)) => e.to_ascii_lowercase(),
-        None => return "&#128196;",
-    };
-    match ext.as_str() {
-        "zip" | "rar" | "7z" | "tar" | "gz" | "iso" | "xz" | "bz2" => "&#128230;",
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "heic" => "&#128444;",
-        "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "ts" | "webm" => "&#127916;",
-        "mp3" | "flac" | "wav" | "m4a" | "aac" | "ape" => "&#127925;",
-        "pdf" => "&#128213;",
-        "doc" | "docx" | "txt" | "md" | "rtf" => "&#128196;",
-        "xls" | "xlsx" | "csv" => "&#128202;",
-        "ppt" | "pptx" => "&#128253;",
-        "apk" | "exe" | "msi" | "dmg" => "&#128230;",
-        _ => "&#128196;",
     }
 }
 
@@ -703,7 +637,10 @@ impl<'a> JsonParser<'a> {
     fn number(&mut self) -> Option<JVal> {
         let start = self.i;
         while self.i < self.b.len()
-            && matches!(self.b[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+            && matches!(
+                self.b[self.i],
+                b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+            )
         {
             self.i += 1;
         }
@@ -917,15 +854,36 @@ impl<'a, 'b> ZipWriter<'a, 'b> {
             put16(&mut h, t);
             put16(&mut h, d);
             put32(&mut h, e.crc);
-            put32(&mut h, if need_size_64 { 0xFFFF_FFFF } else { e.size as u32 });
-            put32(&mut h, if need_size_64 { 0xFFFF_FFFF } else { e.size as u32 });
+            put32(
+                &mut h,
+                if need_size_64 {
+                    0xFFFF_FFFF
+                } else {
+                    e.size as u32
+                },
+            );
+            put32(
+                &mut h,
+                if need_size_64 {
+                    0xFFFF_FFFF
+                } else {
+                    e.size as u32
+                },
+            );
             put16(&mut h, raw.len() as u16);
             put16(&mut h, extra.len() as u16);
             put16(&mut h, 0);
             put16(&mut h, 0);
             put16(&mut h, 0);
             put32(&mut h, if e.is_dir { 0x10 } else { 0x20 });
-            put32(&mut h, if need_off_64 { 0xFFFF_FFFF } else { e.offset as u32 });
+            put32(
+                &mut h,
+                if need_off_64 {
+                    0xFFFF_FFFF
+                } else {
+                    e.offset as u32
+                },
+            );
             h.extend_from_slice(raw);
             h.extend_from_slice(&extra);
             self.w(&h)?;
@@ -1062,7 +1020,6 @@ struct Multipart<'a> {
     src: Limited<'a>,
     dash: Vec<u8>,
     buf: Vec<u8>,
-    eof: bool,
 }
 
 fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -1095,7 +1052,6 @@ impl<'a> Multipart<'a> {
             src,
             dash,
             buf: Vec::new(),
-            eof: false,
         }
     }
 
@@ -1104,7 +1060,6 @@ impl<'a> Multipart<'a> {
             match self.src.read_block(65536) {
                 Ok(b) if !b.is_empty() => self.buf.extend_from_slice(&b),
                 _ => {
-                    self.eof = true;
                     return false;
                 }
             }
@@ -1112,110 +1067,103 @@ impl<'a> Multipart<'a> {
         true
     }
 
-    fn read_line(&mut self) -> Vec<u8> {
+    fn read_line(&mut self) -> Option<Vec<u8>> {
         loop {
             if let Some(idx) = find_sub(&self.buf, b"\r\n") {
+                if idx > 16 * 1024 {
+                    return None;
+                }
                 let line = self.buf[..idx].to_vec();
                 self.buf.drain(..idx + 2);
-                return line;
+                return Some(line);
             }
-            if self.eof || !self.fill(self.buf.len() + 1) {
-                let line = std::mem::take(&mut self.buf);
-                return line;
+            if self.buf.len() > 16 * 1024 || !self.fill(self.buf.len() + 1) {
+                return None;
             }
         }
     }
 
     fn begin(&mut self) -> bool {
-        loop {
-            let line = self.read_line();
-            if line == self.dash {
-                return true;
-            }
-            if line.starts_with(&self.dash) {
-                return false;
-            }
-            if line.is_empty() && self.eof && self.buf.is_empty() {
-                return false;
-            }
-        }
+        self.read_line().as_deref() == Some(self.dash.as_slice())
     }
 
-    fn headers(&mut self) -> Part {
-        let mut filename: Option<String> = None;
-        let mut name: Option<String> = None;
+    fn headers(&mut self) -> Option<Part> {
+        let mut filename = None;
+        let mut name = None;
+        let mut remaining = 32768usize;
         loop {
-            let line = self.read_line();
+            let line = self.read_line()?;
+            remaining = remaining.checked_sub(line.len() + 2)?;
             if line.is_empty() {
                 break;
             }
-            let text = String::from_utf8_lossy(&line).to_string();
-            let lower = text.to_ascii_lowercase();
-            if !lower.starts_with("content-disposition:") {
+            let text = String::from_utf8_lossy(&line);
+            let (header, value) = text.split_once(':')?;
+            if !header.eq_ignore_ascii_case("content-disposition") {
                 continue;
             }
-            for piece in text.split(';') {
-                let piece = piece.trim();
-                if let Some(v) = piece.strip_prefix("name=") {
-                    if name.is_none() {
-                        name = Some(v.trim().trim_matches('"').to_string());
-                    }
-                } else if let Some(v) = piece.strip_prefix("filename*=") {
-                    let v = v.trim();
-                    if let Some((_cs, enc)) = v.split_once("''") {
-                        if let Some(d) = percent_decode(enc) {
-                            filename = Some(d);
+            // Semicolons inside quoted file names are data, not parameters.
+            let mut quoted = false;
+            for piece in value.split(|c| {
+                if c == '"' {
+                    quoted = !quoted;
+                }
+                c == ';' && !quoted
+            }) {
+                let Some((key, value)) = piece.trim().split_once('=') else {
+                    continue;
+                };
+                let v = value.trim().trim_matches('"');
+                match key.trim().to_ascii_lowercase().as_str() {
+                    "name" => name = Some(v.to_owned()),
+                    "filename" if filename.is_none() => filename = Some(v.to_owned()),
+                    "filename*" => {
+                        if let Some((_, enc)) = v.split_once("''") {
+                            filename = percent_decode(&enc.replace('+', "%2B"));
                         }
                     }
-                } else if let Some(v) = piece.strip_prefix("filename=") {
-                    if filename.is_none() {
-                        filename = Some(v.trim().trim_matches('"').to_string());
-                    }
+                    _ => {}
                 }
             }
         }
-        Part { name, filename }
+        Some(Part { name, filename })
     }
 
-    /// 把当前段内容流式写进 sink，返回 Next/End
     fn stream_to<F>(&mut self, mut sink: F) -> io::Result<PartState>
     where
         F: FnMut(&[u8]) -> io::Result<()>,
     {
         let mut tail = b"\r\n".to_vec();
         tail.extend_from_slice(&self.dash);
-        let keep = tail.len().saturating_sub(1);
-
+        let truncated = || io::Error::new(ErrorKind::UnexpectedEof, "上传中断");
         loop {
-            if let Some(idx) = find_sub(&self.buf, &tail) {
-                if idx > 0 {
-                    sink(&self.buf[..idx])?;
+            let mut offset = 0;
+            while let Some(delta) = find_sub(&self.buf[offset..], &tail) {
+                let idx = offset + delta;
+                let end = idx + tail.len();
+                if !self.fill(end + 2) {
+                    return Err(truncated());
                 }
-                self.buf.drain(..idx + tail.len());
-                if !self.fill(2) {
-                    return Ok(PartState::End);
-                }
-                if self.buf.starts_with(b"--") {
-                    self.buf.drain(..2);
-                    return Ok(PartState::End);
-                }
-                if self.buf.starts_with(b"\r\n") {
-                    self.buf.drain(..2);
-                }
-                return Ok(PartState::Next);
+                let state = match &self.buf[end..end + 2] {
+                    b"--" => PartState::End,
+                    b"\r\n" => PartState::Next,
+                    _ => {
+                        offset = end;
+                        continue;
+                    }
+                };
+                sink(&self.buf[..idx])?;
+                self.buf.drain(..end + 2);
+                return Ok(state);
             }
-            if self.buf.len() > keep {
-                let cut = self.buf.len() - keep;
-                let chunk: Vec<u8> = self.buf[..cut].to_vec();
-                sink(&chunk)?;
+            // A partial delimiter can straddle TCP reads. Retain its longest prefix.
+            let cut = self.buf.len().saturating_sub(tail.len() - 1);
+            if cut != 0 {
+                sink(&self.buf[..cut])?;
                 self.buf.drain(..cut);
             }
             if !self.fill(self.buf.len() + 1) {
-                if !self.buf.is_empty() {
-                    let rest = std::mem::take(&mut self.buf);
-                    sink(&rest)?;
-                }
-                return Ok(PartState::End);
+                return Err(truncated());
             }
         }
     }
@@ -1230,6 +1178,7 @@ impl<'a> Multipart<'a> {
 struct Config {
     root: PathBuf,
     single: Option<String>,
+    direct_file: bool,
     key: Option<String>,
     quiet: bool,
     writable: bool,
@@ -1237,7 +1186,59 @@ struct Config {
 
 // ============================================================ 主流程
 
+impl Config {
+    fn from_path(
+        path: &Path,
+        key: Option<String>,
+        readonly: bool,
+        quiet: bool,
+    ) -> io::Result<Self> {
+        let abs = fs::canonicalize(path)?;
+        let mut single = None;
+        let root = if abs.is_file() {
+            let name = abs
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "无效的文件名"))?;
+            single = Some(name.to_owned());
+            abs.parent().unwrap().to_owned()
+        } else if abs.is_dir() {
+            abs
+        } else {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "请选择文件或文件夹",
+            ));
+        };
+        Ok(Self {
+            root,
+            writable: !readonly && single.is_none(),
+            single,
+            direct_file: false,
+            key,
+            quiet,
+        })
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    {
+        let arg = env::args_os().nth(1);
+        if arg.is_none() || arg.as_deref() == Some(std::ffi::OsStr::new("--gui")) {
+            gui::run(env::args_os().nth(2).map(PathBuf::from));
+            return;
+        }
+        // A GUI-subsystem executable doesn't otherwise inherit an interactive console.
+        unsafe {
+            use windows_sys::Win32::System::Console::*;
+            if AttachConsole(ATTACH_PARENT_PROCESS) == 0
+                && GetStdHandle(STD_OUTPUT_HANDLE).is_null()
+            {
+                AllocConsole();
+            }
+        }
+    }
     let code = run();
     if code != 0 {
         wait_exit();
@@ -1256,8 +1257,13 @@ fn wait_exit() {
 }
 
 fn print_help() {
-    println!("LanShare {} —— 把本机文件夹或文件共享到局域网（Rust 版）\n", VERSION);
+    println!(
+        "LanShare {} —— 把本机文件夹或文件共享到局域网（Rust 版）\n",
+        VERSION
+    );
     println!("用法:");
+    println!("  LanShare.exe --gui [路径]     打开图形界面，无参数双击也可启动");
+    println!("  LanShare.exe --cli            交互式命令行");
     println!("  LanShare.exe [路径] [端口] [选项]\n");
     println!("选项:");
     println!("  -p, --path <路径>   要共享的文件夹或文件（默认当前目录）");
@@ -1285,6 +1291,7 @@ fn run() -> i32 {
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--cli" => {}
             "-p" | "--path" => path_arg = args.next(),
             "--port" => port_arg = args.next().and_then(|v| v.trim().parse::<u16>().ok()),
             "--bind" => {
@@ -1314,28 +1321,16 @@ fn run() -> i32 {
         None => ask("请输入要共享的文件夹或文件路径", &default_cwd()),
     };
     let raw_path = raw_path.trim().trim_matches('"').to_string();
-    let abs = match fs::canonicalize(&raw_path) {
-        Ok(p) => p,
+    let cfg = match Config::from_path(Path::new(&raw_path), key, readonly, quiet) {
+        Ok(mut cfg) => {
+            cfg.direct_file = cfg.single.is_some();
+            Arc::new(cfg)
+        }
         Err(e) => {
-            println!("\n路径无效：{}\n{}", raw_path, e);
+            println!("路径无效：{raw_path}\n{e}");
             return 2;
         }
     };
-
-    let (root, single, is_file) = if abs.is_file() {
-        let name = abs
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let parent = abs
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| abs.clone());
-        (parent, Some(name), true)
-    } else {
-        (abs.clone(), None, false)
-    };
-
     let port = match port_arg {
         Some(p) => p,
         None => {
@@ -1344,37 +1339,30 @@ fn run() -> i32 {
         }
     };
 
-    let writable = !readonly && !is_file;
-    let cfg = Arc::new(Config {
-        root,
-        single,
-        key,
-        quiet,
-        writable,
-    });
-
-    let listener = match bind_with_fallback(&bind_addr, port) {
-        Ok(l) => l,
-        Err(code) => return code,
-    };
-    let real_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
-    print_banner(&abs, is_file, real_port, cfg.key.as_deref(), &bind_addr, writable);
-
-    for incoming in listener.incoming() {
-        match incoming {
-            Ok(stream) => {
-                let cfg = Arc::clone(&cfg);
-                let peer = stream
-                    .peer_addr()
-                    .map(|a| a.ip().to_string())
-                    .unwrap_or_else(|_| "?".to_string());
-                let _ = thread::Builder::new()
-                    .stack_size(STACK_SIZE)
-                    .spawn(move || handle_conn(stream, cfg, peer));
-            }
-            Err(_) => continue,
+    let server = match service::Server::start(Arc::clone(&cfg), &bind_addr, port, false) {
+        Ok(server) => server,
+        Err(err) => {
+            println!("无法监听 {bind_addr}:{port}，请检查地址和端口。{err}");
+            return 2;
         }
+    };
+    if port != server.port() {
+        println!("已改用端口 {}。", server.port());
     }
+    let path = cfg
+        .single
+        .as_ref()
+        .map(|s| cfg.root.join(s))
+        .unwrap_or_else(|| cfg.root.clone());
+    print_banner(
+        &path,
+        cfg.single.is_some(),
+        server.port(),
+        cfg.key.as_deref(),
+        &bind_addr,
+        cfg.writable,
+    );
+    server.wait();
     0
 }
 
@@ -1401,26 +1389,6 @@ fn ask(prompt: &str, default: &str) -> String {
     }
 }
 
-fn bind_with_fallback(bind_addr: &str, port: u16) -> Result<TcpListener, i32> {
-    let mut p = port;
-    for _ in 0..=32 {
-        if p == 0 {
-            break;
-        }
-        match TcpListener::bind((bind_addr, p)) {
-            Ok(l) => {
-                if p != port {
-                    println!("\n端口 {} 已被占用，已自动改用 {}。", port, p);
-                }
-                return Ok(l);
-            }
-            Err(_) => p = p.saturating_add(1),
-        }
-    }
-    println!("附近端口都不可用，请用 --port 指定其它端口。");
-    Err(2)
-}
-
 fn print_banner(
     path: &Path,
     is_file: bool,
@@ -1439,7 +1407,10 @@ fn print_banner(
     println!("  LanShare {} 局域网共享已启动", VERSION);
     println!("{}", "=".repeat(62));
     println!("  共享内容: {}", pretty_path(path));
-    println!("  类型    : {}", if is_file { "单个文件" } else { "文件夹" });
+    println!(
+        "  类型    : {}",
+        if is_file { "单个文件" } else { "文件夹" }
+    );
     println!("  端口    : {}", port);
     println!(
         "  权限    : {}",
@@ -1480,7 +1451,10 @@ fn print_banner(
     }
     println!();
     if writable {
-        println!("  注意: 对方删除的文件会移到 {} 子目录，不会直接消失。", TRASH_NAME);
+        println!(
+            "  注意: 对方删除的文件会移到 {} 子目录，不会直接消失。",
+            TRASH_NAME
+        );
     }
     println!("  提示: 手机和电脑要连同一个 Wi-Fi；Windows 防火墙首次询问请选“允许访问”。");
     println!("  停止服务: 按 Ctrl + C");
@@ -1491,79 +1465,111 @@ fn print_banner(
 
 // ============================================================ 连接处理
 
+#[derive(Default)]
 struct Request {
     method: String,
     target: String,
     keep_alive: bool,
     range: Option<String>,
-    cookie: String,
+    host: Option<String>,
+    origin: Option<String>,
+    cross_site: bool,
+    api_client: bool,
     content_length: u64,
     content_type: String,
+}
+
+// Bound both the request target and all headers. Do not try to reuse a
+// connection when the request framing is ambiguous.
+fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Request> {
+    let mut line = String::new();
+    let mut remaining: u64 = 64 * 1024;
+    let mut read_line = || {
+        line.clear();
+        let size = reader
+            .by_ref()
+            .take(remaining.min(32768))
+            .read_line(&mut line)
+            .ok()?;
+        remaining -= size as u64;
+        Some(line.strip_suffix("\r\n")?.to_owned())
+    };
+    let first = read_line()?;
+    let mut fields = first.split_whitespace();
+    let mut req = Request {
+        method: fields.next()?.to_owned(),
+        target: fields.next()?.to_owned(),
+        keep_alive: match fields.next()? {
+            "HTTP/1.1" => true,
+            "HTTP/1.0" => false,
+            _ => return None,
+        },
+        ..Request::default()
+    };
+    if !req.target.starts_with('/') || fields.next().is_some() {
+        return None;
+    }
+    let mut length = None;
+    loop {
+        let line = read_line()?;
+        if line.is_empty() {
+            req.content_length = length.unwrap_or(0);
+            return Some(req);
+        }
+        let (name, value) = line.split_once(':')?;
+        if name.trim() != name {
+            return None;
+        }
+        let v = value.trim();
+        match name.to_ascii_lowercase().as_str() {
+            "connection" => req.keep_alive = !v.eq_ignore_ascii_case("close"),
+            "range" => req.range = Some(v.to_owned()),
+            "host" if req.host.is_none() => req.host = Some(v.to_owned()),
+            "origin" if req.origin.is_none() => req.origin = Some(v.to_owned()),
+            "x-lanshare" => req.api_client = v == "1",
+            "sec-fetch-site" => req.cross_site |= v.eq_ignore_ascii_case("cross-site"),
+            "content-type" => req.content_type = v.to_owned(),
+            "content-length" if length.is_none() => length = Some(v.parse().ok()?),
+            "host" | "origin" | "content-length" | "transfer-encoding" => return None,
+            _ => {}
+        }
+    }
+}
+
+fn valid_origin(w: &TcpStream, req: &Request) -> bool {
+    if req.cross_site && req.target.split('?').next() != Some("/") {
+        return false;
+    }
+    if let Some(host) = req.host.as_deref() {
+        let Ok(addr) = w.local_addr() else {
+            return false;
+        };
+        let local = host.eq_ignore_ascii_case(&addr.to_string())
+            || (addr.port() == 80 && host == addr.ip().to_string());
+        let localhost = addr.ip().is_loopback()
+            && (host.eq_ignore_ascii_case(&format!("localhost:{}", addr.port()))
+                || (addr.port() == 80 && host.eq_ignore_ascii_case("localhost")));
+        if !local && !localhost {
+            return false;
+        }
+        if let Some(origin) = &req.origin {
+            return origin.eq_ignore_ascii_case(&format!("http://{host}"));
+        }
+    }
+    // CLI scripts that send no Origin use the same explicit header as the web UI.
+    req.origin.is_none() && (req.method != "POST" || req.api_client)
 }
 
 fn handle_conn(stream: TcpStream, cfg: Arc<Config>, peer: String) {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
-
-    let read_half = match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return,
+    let Ok(read_half) = stream.try_clone() else {
+        return;
     };
     let mut reader = BufReader::with_capacity(32 * 1024, read_half);
     let mut writer = stream;
-
-    loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) => break,
-        }
-        let req_line = line.trim_end_matches(['\r', '\n']);
-        if req_line.is_empty() {
-            continue;
-        }
-        let mut parts = req_line.split_whitespace();
-        let method = parts.next().unwrap_or("GET").to_string();
-        let target = parts.next().unwrap_or("/").to_string();
-        let version = parts.next().unwrap_or("HTTP/1.1").to_string();
-
-        let mut req = Request {
-            method,
-            target,
-            keep_alive: version.eq_ignore_ascii_case("HTTP/1.1"),
-            range: None,
-            cookie: String::new(),
-            content_length: 0,
-            content_type: String::new(),
-        };
-
-        loop {
-            let mut h = String::new();
-            match reader.read_line(&mut h) {
-                Ok(0) => return,
-                Ok(_) => {}
-                Err(_) => return,
-            }
-            let h = h.trim_end_matches(['\r', '\n']);
-            if h.is_empty() {
-                break;
-            }
-            if let Some((k, v)) = h.split_once(':') {
-                let k = k.trim().to_ascii_lowercase();
-                let v = v.trim();
-                match k.as_str() {
-                    "connection" => req.keep_alive = !v.eq_ignore_ascii_case("close"),
-                    "range" => req.range = Some(v.to_string()),
-                    "cookie" => req.cookie = v.to_string(),
-                    "content-length" => req.content_length = v.parse().unwrap_or(0),
-                    "content-type" => req.content_type = v.to_string(),
-                    _ => {}
-                }
-            }
-        }
-
+    while let Some(req) = read_request(&mut reader) {
         let started = Instant::now();
         let status = respond(&mut writer, &mut reader, &cfg, &req);
 
@@ -1588,19 +1594,30 @@ fn handle_conn(stream: TcpStream, cfg: Arc<Config>, peer: String) {
 
 // ============================================================ 请求分发
 
-fn write_json(w: &mut TcpStream, status: u16, body: &str) -> u16 {
-    let payload = body.as_bytes();
+const PAGE: &str = include_str!("../../android/app/src/main/assets/index.html");
+const JSON_TYPE: &str = "application/json; charset=utf-8";
+
+fn send_body(w: &mut TcpStream, status: u16, mime: &str, body: &str, head_only: bool) -> u16 {
     let head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nServer: {}\r\n\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n\
+         Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
+         Referrer-Policy: same-origin\r\nX-Frame-Options: DENY\r\nServer: {}\r\n\r\n",
         status,
         reason_of(status),
-        payload.len(),
+        mime,
+        body.len(),
         SERVER_NAME
     );
-    if w.write_all(head.as_bytes()).is_err() || w.write_all(payload).is_err() {
+    if w.write_all(head.as_bytes()).is_err()
+        || (!head_only && w.write_all(body.as_bytes()).is_err())
+    {
         return 0;
     }
     status
+}
+
+fn write_json(w: &mut TcpStream, status: u16, body: &str) -> u16 {
+    send_body(w, status, JSON_TYPE, body, false)
 }
 
 fn reason_of(code: u16) -> &'static str {
@@ -1620,122 +1637,122 @@ fn reason_of(code: u16) -> &'static str {
     }
 }
 
-fn key_ok(cfg: &Config, query: &[(String, String)], cookie: &str) -> bool {
-    let key = match cfg.key.as_deref() {
-        Some(k) => k,
-        None => return true,
-    };
-    if query.iter().any(|(k, v)| k == "k" && v == key) {
-        return true;
-    }
-    cookie.split(';').any(|c| {
-        c.trim()
-            .strip_prefix("lanshare_key=")
-            .map(|v| v == key)
-            .unwrap_or(false)
-    })
+type Query = [(String, String)];
+
+fn param<'a>(query: &'a Query, name: &str) -> Option<&'a str> {
+    query
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
 }
 
-fn parse_query(s: &str) -> Vec<(String, String)> {
+fn parse_query(s: &str) -> Option<Vec<(String, String)>> {
     s.split('&')
-        .filter(|p| !p.is_empty())
-        .map(|pair| match pair.split_once('=') {
-            Some((k, v)) => (
-                percent_decode(k).unwrap_or_else(|| k.to_string()),
-                percent_decode(v).unwrap_or_else(|| v.to_string()),
-            ),
-            None => (percent_decode(pair).unwrap_or_else(|| pair.to_string()), String::new()),
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            Some((percent_decode(name)?, percent_decode(value)?))
         })
         .collect()
 }
 
-fn respond(
-    w: &mut TcpStream,
-    r: &mut BufReader<TcpStream>,
-    cfg: &Config,
-    req: &Request,
-) -> u16 {
-    let head_only = req.method.eq_ignore_ascii_case("HEAD");
-    let is_get = req.method.eq_ignore_ascii_case("GET");
-
-    let (raw_path, raw_query) = match req.target.split_once('?') {
-        Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (req.target.clone(), String::new()),
+fn respond(w: &mut TcpStream, r: &mut BufReader<TcpStream>, cfg: &Config, req: &Request) -> u16 {
+    let head = req.method == "HEAD";
+    let read = req.method == "GET" || head;
+    let (raw_path, raw_query) = req.target.split_once('?').unwrap_or((&req.target, ""));
+    let Some(path) = percent_decode(&raw_path.replace('+', "%2B")) else {
+        drain(r, req.content_length);
+        return send_error(w, 400, "请求路径编码不合法", head);
     };
-    let query = parse_query(&raw_query);
-    let path = match percent_decode(&raw_path) {
-        Some(p) => p,
-        None => {
-            drain(r, req.content_length);
-            return send_error(w, 400, "请求路径编码不合法", head_only);
-        }
+    let Some(query) = parse_query(raw_query) else {
+        drain(r, req.content_length);
+        return send_error(w, 400, "参数编码不合法", head);
     };
-
-    if path == "/favicon.ico" {
-        let _ = write!(w, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+    if !valid_origin(w, req) {
         drain(r, req.content_length);
-        return 204;
-    }
-
-    if !key_ok(cfg, &query, &req.cookie) {
-        drain(r, req.content_length);
-        if path.starts_with("/__api/") {
-            return write_json(w, 403, "{\"ok\":false,\"error\":\"需要访问口令\"}");
-        }
-        return send_error(w, 403, "需要访问口令，请在地址后加上 ?k=口令", head_only);
-    }
-
-    if path.starts_with("/__api/") {
-        if req.method != "POST" && !is_get && !head_only {
-            drain(r, req.content_length);
-            return write_json(w, 405, "{\"ok\":false,\"error\":\"方法不支持\"}");
-        }
-        return dispatch_api(w, r, cfg, &path, &query, req);
-    }
-
-    if !is_get && !head_only {
-        drain(r, req.content_length);
-        let _ = write!(
+        return send_body(
             w,
-            "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nAllow: GET, HEAD\r\nServer: {}\r\n\r\n",
-            SERVER_NAME
+            403,
+            JSON_TYPE,
+            r#"{"ok":false,"error":"请通过共享地址访问，禁止跨站请求"}"#,
+            head,
         );
-        return 405;
     }
-
-    // 定位到实际文件
-    let target_path = match &cfg.single {
-        Some(only) => {
-            let norm = path.trim_matches('/');
-            if norm.is_empty() || norm == only.as_str() {
-                cfg.root.join(only)
-            } else {
-                return send_error(w, 404, "该地址未共享任何内容", head_only);
+    if read {
+        drain(r, req.content_length);
+        if path == "/favicon.ico" {
+            let _ = w.write_all(b"HTTP/1.1 204 No Content\r\n\r\n");
+            return 204;
+        }
+        // The shell contains no file names or secrets. The first list call asks
+        // for a passphrase when needed. Keep the CLI's direct single-file URL.
+        if path == "/" && (!cfg.direct_file || param(&query, "p").is_some()) {
+            return send_body(w, 200, "text/html; charset=utf-8", PAGE, head);
+        }
+    }
+    if let Some(key) = &cfg.key {
+        if param(&query, "k") != Some(key.as_str()) {
+            if !read {
+                drain(r, req.content_length);
             }
-        }
-        None => match safe_join(&cfg.root, &path) {
-            Some(p) => p,
-            None => return send_error(w, 403, "路径不合法", head_only),
-        },
-    };
-
-    let meta = match fs::metadata(&target_path) {
-        Ok(m) => m,
-        Err(_) => return send_error(w, 404, "文件或文件夹不存在", head_only),
-    };
-
-    if let (Ok(real), Ok(root_real)) = (fs::canonicalize(&target_path), fs::canonicalize(&cfg.root))
-    {
-        if !real.starts_with(&root_real) {
-            return send_error(w, 403, "路径不合法", head_only);
+            return send_body(
+                w,
+                403,
+                JSON_TYPE,
+                r#"{"ok":false,"error":"请输入正确的访问口令"}"#,
+                head,
+            );
         }
     }
-
-    if meta.is_dir() {
-        serve_listing(w, cfg, &target_path, &path, head_only)
-    } else {
-        serve_file(w, cfg, &target_path, req.range.as_deref(), head_only)
+    if !read {
+        if req.method != "POST" || !path.starts_with("/__api/") {
+            drain(r, req.content_length);
+            return write_json(w, 405, r#"{"ok":false,"error":"方法不支持"}"#);
+        }
+        return dispatch_post(w, r, cfg, &path, &query, req);
     }
+    if path == "/__api/list" {
+        return api_list(w, cfg, param(&query, "p").unwrap_or("/"), head);
+    }
+    if path == "/__api/zip" && !head {
+        return api_zip(w, cfg, &query);
+    }
+    if path.starts_with("/__api/") {
+        return send_body(
+            w,
+            405,
+            JSON_TYPE,
+            r#"{"ok":false,"error":"方法不支持"}"#,
+            head,
+        );
+    }
+
+    let target = match path.as_str() {
+        "/" => cfg.single.as_deref().unwrap_or("/"),
+        "/f" => param(&query, "p").unwrap_or("/f"),
+        _ => &path,
+    };
+    let Some(file) = resolve_inside(cfg, target) else {
+        return if cfg.single.is_some() {
+            send_error(w, 404, "该地址未共享任何内容", head)
+        } else {
+            send_error(w, 403, "路径不合法", head)
+        };
+    };
+    if file.is_dir() {
+        if cfg.single.is_some() || (path == "/f" && param(&query, "p").is_some()) {
+            return send_error(w, 404, "请选择文件", head);
+        }
+        // Preserve old bookmarks such as /photos/ with the new query-based UI.
+        let key = cfg
+            .key
+            .as_deref()
+            .map(|k| format!("&k={}", percent_encode(k)))
+            .unwrap_or_default();
+        let location = format!("/?p=/{}{}", percent_encode(path.trim_matches('/')), key);
+        return if write!(w, "HTTP/1.1 302 Found\r\nLocation: {location}\r\nCache-Control: no-store\r\nContent-Length: 0\r\n\r\n").is_ok() { 302 } else { 0 };
+    }
+    serve_file(w, cfg, &file, req.range.as_deref(), head)
 }
 
 /// 读完请求体，避免残留影响下一个请求
@@ -1747,56 +1764,142 @@ fn drain(r: &mut BufReader<TcpStream>, n: u64) {
     lim.skip_all();
 }
 
-/// 把 URL 路径拼到根目录上，遇到 `..` 或反斜杠一律拒绝
-fn safe_join(root: &Path, url_path: &str) -> Option<PathBuf> {
-    let mut out = root.to_path_buf();
-    for seg in url_path.split('/') {
-        if seg.is_empty() || seg == "." {
-            continue;
+fn valid_segment(name: &str) -> bool {
+    !name.is_empty()
+        && !name.ends_with(['.', ' '])
+        && !name.eq_ignore_ascii_case(TRASH_NAME)
+        && !name
+            .chars()
+            .any(|c| c < ' ' || matches!(c, ':' | '/' | '\\' | '<' | '>' | '|' | '"' | '*' | '?'))
+}
+
+fn ordinary(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        // Junctions are reparse points, not necessarily regular symlinks.
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return false;
         }
-        if seg == ".." || seg.contains('\\') || seg.contains('\0') {
+    }
+    meta.is_dir() || meta.is_file()
+}
+
+// Every endpoint, including /file.ext and ZIP, uses the same namespace. In
+// single-file mode the only allowed object is the exact file selected locally.
+fn resolve_inside(cfg: &Config, rel: &str) -> Option<PathBuf> {
+    let rel = rel.trim_matches('/');
+    if let Some(only) = &cfg.single {
+        if rel != only {
+            return None;
+        }
+    }
+    let mut out = cfg.root.clone();
+    if rel.is_empty() {
+        return Some(out);
+    }
+    for seg in rel.split('/') {
+        if !valid_segment(seg) {
             return None;
         }
         out.push(seg);
+        match fs::symlink_metadata(&out) {
+            Ok(meta) if ordinary(&meta) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            _ => return None,
+        }
+    }
+    if out.exists() {
+        let root = fs::canonicalize(&cfg.root).ok()?;
+        let real = fs::canonicalize(&out).ok()?;
+        let relative = real.strip_prefix(root).ok()?;
+        if relative
+            .iter()
+            .any(|c| c.to_string_lossy().eq_ignore_ascii_case(TRASH_NAME))
+        {
+            return None;
+        }
     }
     Some(out)
 }
 
-/// 解析并校验一个站内路径，回收站一律拒绝
-fn resolve_inside(cfg: &Config, rel: &str) -> Option<PathBuf> {
-    let p = safe_join(&cfg.root, rel.trim_start_matches('/'))?;
-    if p.components().any(|c| c.as_os_str() == TRASH_NAME) {
-        return None;
-    }
-    if let (Ok(real), Ok(root_real)) = (fs::canonicalize(&p), fs::canonicalize(&cfg.root)) {
-        if !real.starts_with(&root_real) {
-            return None;
+fn api_list(w: &mut TcpStream, cfg: &Config, rel: &str, head: bool) -> u16 {
+    use std::fmt::Write as _;
+    let writable = cfg.writable && cfg.single.is_none();
+    let mut body = format!(
+        r#"{{"ok":true,"readonly":{},"canTrash":{},"items":["#,
+        !writable, writable
+    );
+    let mut append = |name: &str, meta: fs::Metadata| {
+        if !ordinary(&meta) || !valid_segment(name) {
+            return;
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|age| age.as_millis())
+            .unwrap_or(0);
+        if !body.ends_with('[') {
+            body.push(',');
+        }
+        let _ = write!(
+            body,
+            r#"{{"name":"{}","dir":{},"size":{},"modified":{}}}"#,
+            json_escape(name),
+            meta.is_dir(),
+            if meta.is_dir() { 0 } else { meta.len() },
+            modified
+        );
+    };
+    let missing = r#"{"ok":false,"error":"文件或目录不存在"}"#;
+    if let Some(only) = &cfg.single {
+        if rel != "/" {
+            return send_body(w, 404, JSON_TYPE, missing, head);
+        }
+        let meta = resolve_inside(cfg, only).and_then(|p| fs::symlink_metadata(p).ok());
+        match meta {
+            Some(m) if m.is_file() => append(only, m),
+            _ => return send_body(w, 404, JSON_TYPE, missing, head),
+        }
+    } else {
+        let Some(dir) = resolve_inside(cfg, rel) else {
+            return send_body(
+                w,
+                403,
+                JSON_TYPE,
+                r#"{"ok":false,"error":"路径不合法"}"#,
+                head,
+            );
+        };
+        let Ok(rows) = fs::read_dir(dir) else {
+            return send_body(w, 404, JSON_TYPE, missing, head);
+        };
+        for row in rows.flatten() {
+            if let Ok(meta) = row.metadata() {
+                append(&row.file_name().to_string_lossy(), meta);
+            }
         }
     }
-    Some(p)
+    body.push_str("]}");
+    send_body(w, 200, JSON_TYPE, &body, head)
 }
 
-// ============================================================ 接口
-
-fn dispatch_api(
+fn dispatch_post(
     w: &mut TcpStream,
     r: &mut BufReader<TcpStream>,
     cfg: &Config,
     path: &str,
-    query: &[(String, String)],
+    query: &Query,
     req: &Request,
 ) -> u16 {
-    if path == "/__api/zip" {
+    if cfg.single.is_some() || !cfg.writable {
         drain(r, req.content_length);
-        return api_zip(w, cfg, query);
-    }
-    if cfg.single.is_some() {
-        drain(r, req.content_length);
-        return write_json(w, 403, "{\"ok\":false,\"error\":\"单文件模式下不支持该操作\"}");
-    }
-    if !cfg.writable {
-        drain(r, req.content_length);
-        return write_json(w, 403, "{\"ok\":false,\"error\":\"当前是只读模式，不能修改文件\"}");
+        return write_json(
+            w,
+            403,
+            r#"{"ok":false,"error":"当前是只读模式，不能修改文件"}"#,
+        );
     }
     match path {
         "/__api/delete" => api_delete(w, r, cfg, req.content_length),
@@ -1804,7 +1907,7 @@ fn dispatch_api(
         "/__api/upload" => api_upload(w, r, cfg, query, req),
         _ => {
             drain(r, req.content_length);
-            write_json(w, 404, "{\"ok\":false,\"error\":\"未知接口\"}")
+            write_json(w, 404, r#"{"ok":false,"error":"未知接口"}"#)
         }
     }
 }
@@ -1818,8 +1921,33 @@ fn read_json_body(r: &mut BufReader<TcpStream>, n: u64) -> Option<JVal> {
     if r.read_exact(&mut buf).is_err() {
         return None;
     }
-    let text = String::from_utf8(buf).ok()?;
-    parse_json(&text)
+    // API payloads contain only a small object and optionally one array.
+    // Bound nesting before calling the recursive JSON parser on a worker stack.
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    for b in &buf {
+        if escaped {
+            escaped = false;
+        } else if quoted && *b == b'\\' {
+            escaped = true;
+        } else if *b == b'"' {
+            quoted = !quoted;
+        } else if !quoted {
+            match *b {
+                b'[' | b'{' => depth += 1,
+                b']' | b'}' => depth = depth.checked_sub(1)?,
+                _ => {}
+            }
+            if depth > 8 {
+                return None;
+            }
+        }
+    }
+    if quoted || depth != 0 {
+        return None;
+    }
+    parse_json(std::str::from_utf8(&buf).ok()?)
 }
 
 // -------- 打包下载
@@ -1832,19 +1960,28 @@ struct ZipItem {
 }
 
 fn collect_tree(base: &Path, arc_root: &str, out: &mut Vec<ZipItem>, limit: usize) -> bool {
+    if arc_root.matches('/').count() > 64 {
+        return false;
+    }
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     if let Ok(rd) = fs::read_dir(base) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if name == TRASH_NAME {
+            if !valid_segment(&name) {
                 continue;
             }
-            let p = e.path();
-            match fs::metadata(&p) {
-                Ok(m) if m.is_dir() => dirs.push(p),
-                Ok(_) => files.push((name, p)),
-                Err(_) => {}
+            let Ok(meta) = e.metadata() else { continue };
+            if !ordinary(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                dirs.push(e.path());
+            } else {
+                files.push((name, e.path()));
+            }
+            if dirs.len() + files.len() + out.len() > limit {
+                return false;
             }
         }
     }
@@ -1899,8 +2036,11 @@ fn api_zip(w: &mut TcpStream, cfg: &Config, query: &[(String, String)]) -> u16 {
     }
 
     let mut plan: Vec<ZipItem> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    for rel in items.iter().take(200) {
+    if items.len() > 200 {
+        return write_json(w, 413, r#"{"ok":false,"error":"每次最多选择 200 项"}"#);
+    }
+    let mut seen = std::collections::HashSet::new();
+    for rel in items {
         let full = match resolve_inside(cfg, rel) {
             Some(p) => p,
             None => return write_json(w, 403, "{\"ok\":false,\"error\":\"路径不合法\"}"),
@@ -1912,15 +2052,26 @@ fn api_zip(w: &mut TcpStream, cfg: &Config, query: &[(String, String)]) -> u16 {
             );
             return write_json(w, 404, &msg);
         }
-        let name = full
+        let original = full
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "root".to_string());
-
-        if full.is_dir() {
-            if !seen.contains(&name) {
-                seen.push(name.clone());
-            }
+        let dir = full.is_dir();
+        if dir && cfg.single.is_some() {
+            return write_json(w, 404, r#"{"ok":false,"error":"共享文件不存在"}"#);
+        }
+        // Cross-directory selections may have the same basename.
+        let mut name = original.clone();
+        let mut suffix = 2;
+        while !seen.insert(name.to_lowercase()) {
+            let dot = original
+                .rfind('.')
+                .filter(|&n| !dir && n != 0)
+                .unwrap_or(original.len());
+            name = format!("{} ({}){}", &original[..dot], suffix, &original[dot..]);
+            suffix += 1;
+        }
+        if dir {
             let arc_root = format!("{}/", name);
             plan.push(ZipItem {
                 arc: arc_root.clone(),
@@ -1995,7 +2146,9 @@ fn api_zip(w: &mut TcpStream, cfg: &Config, query: &[(String, String)]) -> u16 {
             wanted,
             files,
             human_size(total),
-            w.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default()
+            w.peer_addr()
+                .map(|a| a.ip().to_string())
+                .unwrap_or_default()
         );
     }
 
@@ -2069,7 +2222,13 @@ fn api_delete(w: &mut TcpStream, r: &mut BufReader<TcpStream>, cfg: &Config, n: 
     let trash = cfg.root.join(TRASH_NAME);
     let mut deleted: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
-    for rel in paths.iter().take(500) {
+    if paths.len() != arr.len() {
+        return write_json(w, 400, r#"{"ok":false,"error":"路径格式不对"}"#);
+    }
+    if paths.len() > 500 {
+        return write_json(w, 413, r#"{"ok":false,"error":"每次最多移除 500 项"}"#);
+    }
+    for rel in &paths {
         let full = match resolve_inside(cfg, rel) {
             Some(p) if p.exists() => p,
             _ => {
@@ -2087,7 +2246,15 @@ fn api_delete(w: &mut TcpStream, r: &mut BufReader<TcpStream>, cfg: &Config, n: 
             ));
             continue;
         }
-        let _ = fs::create_dir_all(&trash);
+        if fs::create_dir_all(&trash).is_err()
+            || !fs::symlink_metadata(&trash).is_ok_and(|m| ordinary(&m) && m.is_dir())
+        {
+            failed.push(format!(
+                r#"{{"path":"{}","error":"回收站不可用"}}"#,
+                json_escape(rel)
+            ));
+            continue;
+        }
         let name = full
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
@@ -2107,7 +2274,9 @@ fn api_delete(w: &mut TcpStream, r: &mut BufReader<TcpStream>, cfg: &Config, n: 
         println!(
             "    ✎ 删除 {} 项 ← {}",
             deleted.len(),
-            w.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default()
+            w.peer_addr()
+                .map(|a| a.ip().to_string())
+                .unwrap_or_default()
         );
     }
 
@@ -2116,8 +2285,9 @@ fn api_delete(w: &mut TcpStream, r: &mut BufReader<TcpStream>, cfg: &Config, n: 
         .map(|s| format!("\"{}\"", json_escape(s)))
         .collect();
     let body = format!(
-        "{{\"ok\":{},\"deleted\":[{}],\"failed\":[{}]}}",
-        if deleted.is_empty() { "false" } else { "true" },
+        "{{\"ok\":{},\"count\":{},\"deleted\":[{}],\"failed\":[{}]}}",
+        !deleted.is_empty(),
+        deleted.len(),
         deleted_json.join(","),
         failed.join(",")
     );
@@ -2145,17 +2315,18 @@ fn api_rename(w: &mut TcpStream, r: &mut BufReader<TcpStream>, cfg: &Config, n: 
     if full == cfg.root {
         return write_json(w, 403, "{\"ok\":false,\"error\":\"不能重命名根目录\"}");
     }
-    let clean = match clean_name(&new_name) {
-        Some(c) => c,
-        None => {
-            return write_json(
-                w,
-                400,
-                "{\"ok\":false,\"error\":\"名称非法，不能包含 \\\\ / : * ? \\\" < > | 等字符\"}",
-            )
-        }
-    };
-    let parent = full.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| cfg.root.clone());
+    if !valid_segment(&new_name) || new_name.chars().count() > 200 {
+        return write_json(
+            w,
+            400,
+            "{\"ok\":false,\"error\":\"名称非法，不能包含 \\\\ / : * ? \\\" < > | 等字符\"}",
+        );
+    }
+    let clean = new_name;
+    let parent = full
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| cfg.root.clone());
     let dest = parent.join(&clean);
     let same = dest
         .to_string_lossy()
@@ -2176,9 +2347,13 @@ fn api_rename(w: &mut TcpStream, r: &mut BufReader<TcpStream>, cfg: &Config, n: 
             if !cfg.quiet {
                 println!(
                     "    ✎ 重命名 {} → {} ← {}",
-                    full.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                    full.file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default(),
                     clean,
-                    w.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default()
+                    w.peer_addr()
+                        .map(|a| a.ip().to_string())
+                        .unwrap_or_default()
                 );
             }
             write_json(
@@ -2190,7 +2365,10 @@ fn api_rename(w: &mut TcpStream, r: &mut BufReader<TcpStream>, cfg: &Config, n: 
         Err(e) => write_json(
             w,
             500,
-            &format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e.to_string())),
+            &format!(
+                "{{\"ok\":false,\"error\":\"{}\"}}",
+                json_escape(&e.to_string())
+            ),
         ),
     }
 }
@@ -2216,10 +2394,14 @@ fn api_upload(
         .nth(1)
         .map(|s| s.trim().trim_matches('"').to_string())
     {
-        Some(b) if !b.is_empty() => b,
+        Some(b) if !b.is_empty() && b.len() <= 70 && b.is_ascii() => b,
         _ => {
             drain(r, req.content_length);
-            return write_json(w, 400, "{\"ok\":false,\"error\":\"缺少 multipart boundary\"}");
+            return write_json(
+                w,
+                400,
+                "{\"ok\":false,\"error\":\"缺少 multipart boundary\"}",
+            );
         }
     };
     if req.content_length == 0 {
@@ -2248,47 +2430,41 @@ fn api_upload(
         let limited = Limited::new(r, total);
         let mut mp = Multipart::new(limited, boundary.as_bytes());
         if !mp.begin() {
+            mp.src.skip_all();
             return write_json(w, 400, "{\"ok\":false,\"error\":\"没有收到文件内容\"}");
         }
         loop {
-            let part = mp.headers();
-            let hit = part.filename.as_deref();
+            let Some(part) = mp.headers() else {
+                mp.src.skip_all();
+                return write_json(w, 400, r#"{"ok":false,"error":"上传表单无效"}"#);
+            };
             let mut out_file: Option<(PathBuf, File)> = None;
-            let mut display = String::new();
             let mut text_buf: Option<Vec<u8>> = None;
-            if let Some(raw_name) = hit {
-                let base = raw_name
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or(raw_name)
-                    .to_string();
-                let mut clean = clean_name(&base);
-                let mut dest_dir = target_dir.clone();
-                if clean.is_some() && !pending_rel.is_empty() {
-                    match ensure_subdir(&target_dir, &pending_rel, &mut made_dirs) {
-                        Some(d) => dest_dir = d,
-                        None => {
-                            failed.push(format!("{}/{}", pending_rel, base));
-                            clean = None; // 目录建不出来就跳过，不落到根目录
+            if let Some(name) = part.filename.as_deref() {
+                let rel = std::mem::take(&mut pending_rel);
+                if part.name.as_deref() == Some("f")
+                    && valid_segment(name)
+                    && name.chars().count() <= 200
+                {
+                    let dir = if rel.is_empty() {
+                        Some(target_dir.clone())
+                    } else {
+                        ensure_subdir(&target_dir, &rel, &mut made_dirs)
+                    };
+                    if let Some(dir) = dir {
+                        let dest = unique_path(&dir, name);
+                        if let Ok(file) = File::options().write(true).create_new(true).open(&dest) {
+                            out_file = Some((dest, file));
                         }
                     }
                 }
-                match clean {
-                    Some(clean) => {
-                        let dest = unique_path(&dest_dir, &clean);
-                        if let Ok(f) = File::create(&dest) {
-                            display = dest
-                                .file_name()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or(clean);
-                            out_file = Some((dest, f));
-                        } else {
-                            display = clean;
-                        }
-                    }
-                    None => {}
+                if out_file.is_none() {
+                    failed.push(if rel.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{rel}/{name}")
+                    });
                 }
-                pending_rel.clear();
             } else if part.name.as_deref() == Some("rel") {
                 text_buf = Some(Vec::new());
             }
@@ -2297,11 +2473,10 @@ fn api_upload(
                 Some((_, f)) => mp.stream_to(|chunk| f.write_all(chunk)),
                 None => match text_buf.as_mut() {
                     Some(buf) => mp.stream_to(|chunk| {
-                        if buf.len() < 1024 {
-                            let room = 1024 - buf.len();
-                            let take = room.min(chunk.len());
-                            buf.extend_from_slice(&chunk[..take]);
+                        if buf.len() + chunk.len() > 4096 {
+                            return Err(io::Error::new(ErrorKind::InvalidData, "子目录路径过长"));
                         }
+                        buf.extend_from_slice(chunk);
                         Ok(())
                     }),
                     None => mp.drain_part(),
@@ -2310,6 +2485,11 @@ fn api_upload(
             let state = match result {
                 Ok(s) => s,
                 Err(e) => {
+                    if let Some((path, file)) = out_file.take() {
+                        drop(file);
+                        let _ = fs::remove_file(path);
+                    }
+                    mp.src.skip_all();
                     let msg = format!(
                         "{{\"ok\":false,\"error\":\"写入失败：{}\"}}",
                         json_escape(&e.to_string())
@@ -2317,14 +2497,14 @@ fn api_upload(
                     return write_json(w, 500, &msg);
                 }
             };
-            if let Some((_, f)) = out_file.take() {
-                drop(f);
-                if !display.is_empty() {
-                    saved.push(display);
+            if let Some((path, file)) = out_file {
+                drop(file);
+                if let Some(name) = path.file_name() {
+                    saved.push(name.to_string_lossy().to_string());
                 }
             }
-            if let Some(buf) = text_buf.take() {
-                pending_rel = String::from_utf8_lossy(&buf).trim().to_string();
+            if let Some(buf) = text_buf {
+                pending_rel = String::from_utf8_lossy(&buf).into_owned();
             }
             if let PartState::End = state {
                 break;
@@ -2342,7 +2522,9 @@ fn api_upload(
             } else {
                 format!("（{} 个文件夹）", made_dirs.len())
             },
-            w.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default()
+            w.peer_addr()
+                .map(|a| a.ip().to_string())
+                .unwrap_or_default()
         );
     }
 
@@ -2365,566 +2547,40 @@ fn api_upload(
 
 /// 按相对路径逐级创建子目录；越界或名字非法返回 None
 fn ensure_subdir(root: &Path, rel: &str, made: &mut Vec<String>) -> Option<PathBuf> {
-    let rel = rel.replace('\\', "/");
-    let rel = rel.trim_matches('/').trim();
-    if rel.is_empty() {
-        return Some(root.to_path_buf());
-    }
-    let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
-    if parts.is_empty() || parts.len() > 32 {
+    let parts: Vec<_> = rel.split('/').collect();
+    if parts.len() > 32
+        || parts
+            .iter()
+            .any(|s| !valid_segment(s) || s.chars().count() > 200)
+    {
         return None;
     }
-    let mut cur = root.to_path_buf();
-    for piece in &parts {
-        if *piece == ".." {
+    let mut dir = root.to_path_buf();
+    for part in parts {
+        dir.push(part);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if ordinary(&meta) && meta.is_dir() => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                fs::create_dir(&dir).ok()?;
+                made.push(
+                    dir.strip_prefix(root)
+                        .ok()?
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+            }
+            _ => return None,
+        }
+        let real = fs::canonicalize(&dir).ok()?;
+        let relative = real.strip_prefix(root).ok()?;
+        if relative
+            .iter()
+            .any(|s| s.to_string_lossy().eq_ignore_ascii_case(TRASH_NAME))
+        {
             return None;
         }
-        let clean = clean_name(piece)?;
-        cur.push(clean);
     }
-    // 二次校验：拼出来的路径必须还在共享根目录下面
-    let real_root = fs::canonicalize(root).ok()?;
-    if let Ok(real_cur) = fs::canonicalize(&cur) {
-        if !real_cur.starts_with(&real_root) {
-            return None;
-        }
-    }
-    let mut walked = root.to_path_buf();
-    for piece in &parts {
-        walked.push(clean_name(piece)?);
-        if !walked.is_dir() {
-            fs::create_dir(&walked).ok()?;
-            made.push(
-                walked
-                    .strip_prefix(root)
-                    .map(|p| p.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_default(),
-            );
-        }
-    }
-    Some(cur)
-}
-
-// ============================================================ 页面
-
-const PAGE_CSS: &str = r#"
-:root{--bg:#f6f7f9;--card:#fff;--fg:#1f2329;--muted:#8a919e;--line:#e8ebf0;--accent:#3b82f6;--hover:#f2f5fa;--danger:#e5484d}
-@media (prefers-color-scheme:dark){:root{--bg:#16181d;--card:#1e2128;--fg:#e8eaed;--muted:#8b929e;--line:#2b2f38;--accent:#60a5fa;--hover:#252932;--danger:#ff6369}}
-*{box-sizing:border-box}
-body{margin:0;padding:18px 14px 40px;background:var(--bg);color:var(--fg);
-font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;-webkit-text-size-adjust:100%}
-.wrap{max-width:940px;margin:0 auto}
-h1{font-size:16px;font-weight:600;margin:0 0 3px;word-break:break-all}
-.sub{color:var(--muted);font-size:12px;margin-bottom:14px;word-break:break-all;line-height:1.5}
-.bar{display:flex;align-items:center;gap:8px;margin:0 0 12px;flex-wrap:wrap}
-.btn{border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:13px;
-padding:7px 13px;border-radius:9px;cursor:pointer;font-family:inherit;line-height:1.2}
-.btn:hover:not(:disabled){background:var(--hover)}
-.btn:disabled{opacity:.45;cursor:default}
-.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-.btn.danger{color:var(--danger);border-color:var(--line)}
-.cnt{color:var(--muted);font-size:12px}
-.selall{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer;user-select:none}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
-.card.drop{outline:2px dashed var(--accent);outline-offset:-6px}
-.search{padding:10px 12px;border-bottom:1px solid var(--line)}
-.search input{width:100%;padding:9px 12px;border:1px solid var(--line);border-radius:9px;
-background:var(--bg);color:var(--fg);font-size:14px;outline:none;font-family:inherit}
-.search input:focus{border-color:var(--accent)}
-.row{display:flex;align-items:center;gap:8px;padding:9px 12px;color:var(--fg);border-bottom:1px solid var(--line)}
-.row:last-child{border-bottom:0}
-.row:hover,.row:active{background:var(--hover)}
-.row .ck{flex:0 0 auto;width:17px;height:17px;accent-color:var(--accent);margin:0}
-.row .ico{flex:0 0 22px;text-align:center;font-size:16px}
-.row .name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-color:var(--fg);text-decoration:none}
-.row .name:hover{color:var(--accent)}
-.row .size{flex:0 0 auto;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
-.row .time{flex:0 0 auto;color:var(--muted);font-size:12px;display:none;width:112px;text-align:right}
-@media (min-width:760px){.row .time{display:block}}
-.ops{flex:0 0 auto;display:flex;gap:2px}
-.op{border:0;background:transparent;color:var(--muted);font-size:14px;padding:4px 6px;border-radius:8px;
-cursor:pointer;line-height:1;font-family:inherit}
-.op:hover{background:var(--hover);color:var(--fg)}
-.op.del:hover{color:var(--danger)}
-.empty{padding:26px;text-align:center;color:var(--muted);font-size:13px}
-.prog{display:flex;align-items:center;gap:10px;margin:0 0 12px;font-size:12px;color:var(--muted)}
-.prog[hidden]{display:none}
-.track{flex:1;height:7px;background:var(--line);border-radius:99px;overflow:hidden}
-.track div{height:100%;width:0;background:var(--accent);transition:width .15s}
-footer{margin-top:14px;text-align:center;color:var(--muted);font-size:11px}
-"#;
-
-const PAGE_JS: &str = r#"
-(function(){
-  var body=document.body, dir=body.getAttribute('data-dir')||'/';
-  var rows=Array.prototype.slice.call(document.querySelectorAll('.row[data-p]'));
-  var all=document.getElementById('all');
-  var cnt=document.getElementById('cnt');
-  var bz=document.getElementById('btnZip');
-  var bd=document.getElementById('btnDel');
-  var bu=document.getElementById('btnUp');
-  var bdu=document.getElementById('btnDirUp');
-  var fi=document.getElementById('file');
-  var di=document.getElementById('dir');
-  var prog=document.getElementById('prog');
-  var bar=document.getElementById('bar');
-  var ptxt=document.getElementById('ptxt');
-
-  function picked(){
-    return rows.filter(function(r){
-      var c=r.querySelector('.ck');
-      return c && c.checked;
-    }).map(function(r){ return r.getAttribute('data-p'); });
-  }
-  function sync(){
-    var items=picked();
-    if(cnt) cnt.textContent = items.length ? ('已选 '+items.length+' 项') : '勾选后可批量操作';
-    if(bz) bz.disabled = !items.length;
-    if(bd) bd.disabled = !items.length;
-    if(all) all.checked = rows.length>0 && items.length===rows.length;
-  }
-  rows.forEach(function(r){
-    var c=r.querySelector('.ck');
-    if(c) c.addEventListener('change', sync);
-  });
-  if(all) all.addEventListener('change', function(){
-    rows.forEach(function(r){
-      var c=r.querySelector('.ck');
-      if(c) c.checked = all.checked;
-    });
-    sync();
-  });
-  sync();
-
-  function baseName(p){
-    var t=p.split('/').filter(Boolean);
-    return t.length ? t[t.length-1] : '共享文件';
-  }
-  function zipItems(items, name){
-    var q=items.map(function(p){ return 'p='+encodeURIComponent(p); }).join('&');
-    location.href='__api/zip?'+q+'&n='+encodeURIComponent(name);
-  }
-  function post(url,data){
-    return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
-      .then(function(r){ return r.json().catch(function(){return {ok:false,error:'HTTP '+r.status};}); });
-  }
-
-  if(bz) bz.addEventListener('click', function(){
-    var items=picked();
-    if(!items.length) return;
-    var name = items.length===1 ? baseName(items[0]) : baseName(dir==='/'?'共享文件':dir);
-    zipItems(items, name+'.zip');
-  });
-
-  if(bd) bd.addEventListener('click', function(){
-    var items=picked();
-    if(!items.length) return;
-    if(!confirm('确定删除选中的 '+items.length+' 项？\n它们会被移到共享目录下的 .lanshare_trash，可以手动恢复。')) return;
-    bd.disabled=true;
-    post('__api/delete',{paths:items}).then(function(j){
-      if(!j.ok){ alert('删除失败：'+(j.error||'未知错误')); bd.disabled=false; return; }
-      location.reload();
-    }).catch(function(e){ alert('删除失败：'+e); bd.disabled=false; });
-  });
-
-  Array.prototype.forEach.call(document.querySelectorAll('.op'), function(btn){
-    btn.addEventListener('click', function(ev){
-      ev.preventDefault(); ev.stopPropagation();
-      var row=btn.closest('.row');
-      var p=row.getAttribute('data-p');
-      var act=btn.getAttribute('data-act');
-      if(act==='zip'){
-        zipItems([p], baseName(p)+'.zip');
-      } else if(act==='rename'){
-        var oldName=baseName(p);
-        var nn=prompt('把「'+oldName+'」重命名为：', oldName);
-        if(nn===null) return;
-        nn=nn.trim();
-        if(!nn || nn===oldName) return;
-        post('__api/rename',{p:p,n:nn}).then(function(j){
-          if(!j.ok){ alert('重命名失败：'+(j.error||'未知错误')); return; }
-          location.reload();
-        }).catch(function(e){ alert('重命名失败：'+e); });
-      } else if(act==='delete'){
-        var nm=baseName(p);
-        if(!confirm('确定删除「'+nm+'」？\n会移到 .lanshare_trash 回收站，可以手动恢复。')) return;
-        post('__api/delete',{paths:[p]}).then(function(j){
-          if(!j.ok){ alert('删除失败：'+(j.error||'未知错误')); return; }
-          location.reload();
-        }).catch(function(e){ alert('删除失败：'+e); });
-      }
-    });
-  });
-
-  function human(n){
-    if(n<1024) return n+' B';
-    var u=['KB','MB','GB','TB'], i=-1;
-    do { n/=1024; i++; } while(n>=1024 && i<3);
-    return n.toFixed(1)+' '+u[i];
-  }
-
-  // items: [{file:File, rel:'子目录/更深'}]，rel 为空表示放在当前目录
-  function upload(items){
-    if(!items || !items.length) return;
-    var BATCH=64, groups=[], totalBytes=0, i;
-    for(i=0;i<items.length;i+=BATCH) groups.push(items.slice(i,i+BATCH));
-    for(i=0;i<items.length;i++) totalBytes += items[i].file.size;
-    var sentBytes=0, doneFiles=0, newDirs={}, gi=0, warn='';
-
-    function show(text){
-      if(ptxt) ptxt.textContent=text;
-    }
-    function clearInputs(){
-      if(fi) fi.value='';
-      if(di) di.value='';
-    }
-
-    if(prog) prog.hidden=false;
-    if(bar) bar.style.width='0%';
-    show('准备上传 '+items.length+' 个文件…');
-
-    function step(){
-      if(gi>=groups.length){
-        if(bar) bar.style.width='100%';
-        var nd=Object.keys(newDirs).length;
-        var msg='上传完成，共 '+doneFiles+' 个文件'+(nd?'，新建 '+nd+' 个文件夹':'');
-        if(warn) msg+='；'+warn;
-        show(msg);
-        clearInputs();
-        setTimeout(function(){ location.reload(); }, 700);
-        return;
-      }
-      var g=groups[gi], fd=new FormData();
-      g.forEach(function(it){
-        if(it.rel) fd.append('rel', it.rel);
-        fd.append('f', it.file, it.file.name);
-      });
-      var xhr=new XMLHttpRequest();
-      xhr.open('POST','__api/upload?d='+encodeURIComponent(dir));
-      xhr.upload.onprogress=function(e){
-        if(!e.lengthComputable) return;
-        var cur=sentBytes+e.loaded;
-        var pct=Math.round(cur*100/(totalBytes||1));
-        if(bar) bar.style.width=pct+'%';
-        show('上传中 '+pct+'%   '+human(cur)+' / '+human(totalBytes)+
-             '（第 '+(gi+1)+'/'+groups.length+' 批）');
-      };
-      xhr.onload=function(){
-        var j={};
-        try{ j=JSON.parse(xhr.responseText); }catch(e){}
-        if(xhr.status!==200 || !j.ok){
-          show('上传失败：'+(j.error||('HTTP '+xhr.status)));
-          clearInputs();
-          return;
-        }
-        doneFiles += (j.count||0);
-        (j.dirs||[]).forEach(function(d){ newDirs[d]=1; });
-        if(j.failed && j.failed.length) warn += j.failed.length+' 个被跳过（名字不合法或目录无效）';
-        for(var k=0;k<g.length;k++) sentBytes += g[k].file.size;
-        gi++;
-        step();
-      };
-      xhr.onerror=function(){
-        show('上传失败：网络中断');
-        clearInputs();
-      };
-      xhr.send(fd);
-    }
-    step();
-  }
-
-  // 把 FileList 转成 [{file, rel}]；useRel 时用 webkitRelativePath 还原目录结构
-  function fromFileList(list, useRel){
-    var out=[];
-    for(var i=0;i<list.length;i++){
-      var f=list[i], rel='';
-      if(useRel && f.webkitRelativePath){
-        var parts=f.webkitRelativePath.split('/');
-        parts.pop();
-        rel=parts.join('/');
-      }
-      out.push({file:f, rel:rel});
-    }
-    return out;
-  }
-
-  // 递归展开拖进来的目录（Chrome/Edge/Safari 支持 webkitGetAsEntry）
-  function walkEntry(entry, rel){
-    return new Promise(function(resolve){
-      if(!entry){ resolve([]); return; }
-      if(entry.isFile){
-        entry.file(function(f){ resolve([{file:f, rel:rel}]); }, function(){ resolve([]); });
-        return;
-      }
-      if(!entry.isDirectory){ resolve([]); return; }
-      var base = rel ? (rel+'/'+entry.name) : entry.name;
-      var reader = entry.createReader(), children = [];
-      (function readMore(){
-        reader.readEntries(function(batch){
-          if(!batch.length){
-            Promise.all(children.map(function(c){ return walkEntry(c, base); }))
-              .then(function(lists){
-                var flat=[];
-                lists.forEach(function(l){ flat=flat.concat(l); });
-                resolve(flat);
-              });
-            return;
-          }
-          for(var i=0;i<batch.length;i++) children.push(batch[i]);
-          readMore();
-        }, function(){ resolve([]); });
-      })();
-    });
-  }
-
-  function fromDataTransfer(dt, done){
-    var items=dt.items;
-    if(!items || !items.length || !items[0].webkitGetAsEntry){
-      done(fromFileList(dt.files,false));
-      return;
-    }
-    var roots=[];
-    for(var i=0;i<items.length;i++){
-      var en = items[i].kind==='file' && items[i].webkitGetAsEntry ? items[i].webkitGetAsEntry() : null;
-      if(en) roots.push(en);
-    }
-    if(!roots.length){ done(fromFileList(dt.files,false)); return; }
-    Promise.all(roots.map(function(en){ return walkEntry(en, ''); })).then(function(lists){
-      var flat=[];
-      lists.forEach(function(l){ flat=flat.concat(l); });
-      done(flat);
-    });
-  }
-
-  if(bu && fi){
-    bu.addEventListener('click', function(){ fi.click(); });
-    fi.addEventListener('change', function(){
-      if(fi.files && fi.files.length) upload(fromFileList(fi.files,false));
-    });
-    if(bdu && di){
-      bdu.addEventListener('click', function(){ di.click(); });
-      di.addEventListener('change', function(){
-        if(di.files && di.files.length) upload(fromFileList(di.files,true));
-      });
-    }
-    var card=document.querySelector('.card');
-    ['dragenter','dragover'].forEach(function(t){
-      card.addEventListener(t, function(e){ e.preventDefault(); card.classList.add('drop'); });
-    });
-    ['dragleave','drop'].forEach(function(t){
-      card.addEventListener(t, function(e){ e.preventDefault(); card.classList.remove('drop'); });
-    });
-    card.addEventListener('drop', function(e){
-      if(!e.dataTransfer) return;
-      fromDataTransfer(e.dataTransfer, function(items){
-        if(items.length) upload(items);
-      });
-    });
-  }
-})();
-"#;
-
-// ============================================================ 目录列表
-
-struct Entry {
-    is_dir: bool,
-    name: String,
-    size: u64,
-    ft: u64,
-}
-
-fn serve_listing(
-    w: &mut TcpStream,
-    cfg: &Config,
-    dir: &Path,
-    url_path: &str,
-    head_only: bool,
-) -> u16 {
-    let rd = match fs::read_dir(dir) {
-        Ok(r) => r,
-        Err(_) => return send_error(w, 403, "没有权限读取该文件夹", head_only),
-    };
-
-    let mut items: Vec<Entry> = Vec::new();
-    let mut total: u64 = 0;
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        if name == TRASH_NAME {
-            continue;
-        }
-        let meta = match e.metadata() {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        if !meta.is_dir() {
-            total += meta.len();
-        }
-        items.push(Entry {
-            is_dir: meta.is_dir(),
-            name,
-            size: meta.len(),
-            ft: file_filetime(&meta),
-        });
-    }
-    items.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-
-    let base = url_path.trim_end_matches('/');
-    let key_suffix = match cfg.key.as_deref() {
-        Some(k) => format!("?k={}", percent_encode(k)),
-        None => String::new(),
-    };
-    let writable = cfg.writable && cfg.single.is_none();
-
-    let mut body = String::with_capacity(8192 + items.len() * 220);
-    let title_raw = base.rsplit('/').next().unwrap_or("");
-    let title = if title_raw.is_empty() { "共享目录" } else { title_raw };
-
-    body.push_str("<!doctype html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\n");
-    body.push_str("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n");
-    body.push_str(&format!("<title>{}</title>\n<style>", html_escape(title)));
-    body.push_str(PAGE_CSS);
-    body.push_str("</style></head>\n");
-    body.push_str(&format!(
-        "<body data-dir=\"{}\"><div class=\"wrap\">\n",
-        html_escape(if base.is_empty() { "/" } else { base })
-    ));
-    body.push_str(&format!("<h1>{}</h1>\n", html_escape(title)));
-
-    let dir_count = items.iter().filter(|i| i.is_dir).count();
-    let file_count = items.len() - dir_count;
-    let mut sub = format!(
-        "{} · {} 个文件夹 / {} 个文件",
-        html_escape(&pretty_path(dir)),
-        dir_count,
-        file_count
-    );
-    if file_count > 0 {
-        sub.push_str(&format!(" · 共 {}", human_size(total)));
-    }
-    body.push_str(&format!("<div class=\"sub\">{}</div>\n", sub));
-
-    if cfg.single.is_some() {
-        body.push_str("<div class=\"sub\">单文件模式：只能下载这一个文件</div>\n");
-    } else if !writable {
-        body.push_str("<div class=\"sub\">只读模式：不能上传、改名或删除</div>\n");
-    }
-
-    if cfg.single.is_none() {
-        body.push_str("<div class=\"bar\">");
-        body.push_str("<label class=\"selall\"><input type=\"checkbox\" id=\"all\"> 全选</label>");
-        body.push_str("<span class=\"cnt\" id=\"cnt\">勾选后可批量操作</span>");
-        body.push_str("<button class=\"btn\" id=\"btnZip\" disabled>打包下载</button>");
-        if writable {
-            body.push_str("<button class=\"btn danger\" id=\"btnDel\" disabled>删除</button>");
-            body.push_str("<button class=\"btn primary\" id=\"btnUp\">上传文件</button>");
-            body.push_str("<button class=\"btn\" id=\"btnDirUp\">上传文件夹</button>");
-            body.push_str("<input type=\"file\" id=\"file\" multiple hidden>");
-            body.push_str("<input type=\"file\" id=\"dir\" multiple hidden webkitdirectory directory>");
-        }
-        body.push_str("</div>\n");
-        body.push_str("<div class=\"prog\" id=\"prog\" hidden><div class=\"track\"><div id=\"bar\"></div></div><span id=\"ptxt\"></span></div>\n");
-    }
-
-    body.push_str("<div class=\"card\">\n");
-    body.push_str("<div class=\"search\"><input id=\"q\" type=\"search\" placeholder=\"输入名称过滤…\" autocomplete=\"off\"></div>\n");
-
-    if !base.is_empty() {
-        let parent = match base.rsplit_once('/') {
-            Some((p, _)) => format!("/{}/", p),
-            None => String::from("/"),
-        };
-        body.push_str(&format!(
-            "<div class=\"row up\"><span class=\"ico\"></span><a class=\"name\" href=\"{}{}\">&#8617; 返回上一级</a></div>\n",
-            percent_encode(&parent),
-            key_suffix
-        ));
-    }
-
-    if items.is_empty() {
-        body.push_str("<div class=\"empty\">这个文件夹是空的</div>\n");
-    }
-    for it in &items {
-        let rel = format!("{}/{}", base, it.name);
-        let href = format!(
-            "{}{}{}",
-            percent_encode(&rel),
-            if it.is_dir { "/" } else { "" },
-            key_suffix
-        );
-        let icon = if it.is_dir {
-            "&#128193;"
-        } else {
-            file_icon(&it.name)
-        };
-        let size_text = if it.is_dir {
-            String::from("—")
-        } else {
-            human_size(it.size)
-        };
-        body.push_str(&format!(
-            "<div class=\"row\" data-p=\"{}\" data-dir=\"{}\" data-n=\"{}\">",
-            html_escape(&rel),
-            if it.is_dir { 1 } else { 0 },
-            html_escape(&it.name.to_lowercase())
-        ));
-        if cfg.single.is_none() {
-            body.push_str("<input type=\"checkbox\" class=\"ck\">");
-        }
-        body.push_str(&format!("<span class=\"ico\">{}</span>", icon));
-        body.push_str(&format!(
-            "<a class=\"name\" href=\"{}\" title=\"{}\">{}</a>",
-            html_escape(&href),
-            html_escape(&it.name),
-            html_escape(&it.name)
-        ));
-        body.push_str(&format!("<span class=\"size\">{}</span>", size_text));
-        body.push_str(&format!("<span class=\"time\">{}</span>", format_local(it.ft)));
-        body.push_str("<span class=\"ops\">");
-        if it.is_dir {
-            body.push_str("<button class=\"op\" data-act=\"zip\" title=\"打包下载\">&#11015;</button>");
-        }
-        if writable {
-            body.push_str("<button class=\"op\" data-act=\"rename\" title=\"重命名\">&#9998;</button>");
-            body.push_str("<button class=\"op del\" data-act=\"delete\" title=\"删除\">&#10005;</button>");
-        }
-        body.push_str("</span></div>\n");
-    }
-
-    body.push_str("</div>\n");
-    body.push_str(&format!(
-        "<footer>LanShare {} · 局域网文件共享</footer>\n</div>\n<script>",
-        VERSION
-    ));
-    body.push_str(PAGE_JS);
-    body.push_str("</script>\n</body></html>");
-
-    let bytes = body.as_bytes();
-    let mut head = String::with_capacity(320);
-    head.push_str("HTTP/1.1 200 OK\r\n");
-    head.push_str("Content-Type: text/html; charset=utf-8\r\n");
-    head.push_str(&format!("Content-Length: {}\r\n", bytes.len()));
-    head.push_str("Cache-Control: no-store\r\n");
-    head.push_str(&format!("Server: {}\r\n", SERVER_NAME));
-    if let Some(k) = cfg.key.as_deref() {
-        head.push_str(&format!(
-            "Set-Cookie: lanshare_key={}; Path=/; Max-Age=86400\r\n",
-            percent_encode(k)
-        ));
-    }
-    head.push_str("\r\n");
-
-    if w.write_all(head.as_bytes()).is_err() {
-        return 0;
-    }
-    if !head_only && w.write_all(bytes).is_err() {
-        return 0;
-    }
-    200
+    Some(dir)
 }
 
 // ============================================================ 文件下载
@@ -3043,15 +2699,13 @@ fn serve_file(
         percent_encode(&name)
     ));
     if code == 206 {
-        head.push_str(&format!("Content-Range: bytes {}-{}/{}\r\n", start, end, size));
-    }
-    head.push_str(&format!("Server: {}\r\n", SERVER_NAME));
-    if let Some(k) = cfg.key.as_deref() {
         head.push_str(&format!(
-            "Set-Cookie: lanshare_key={}; Path=/; Max-Age=86400\r\n",
-            percent_encode(k)
+            "Content-Range: bytes {}-{}/{}\r\n",
+            start, end, size
         ));
     }
+    head.push_str(&format!("Server: {}\r\n", SERVER_NAME));
+    head.push_str("Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n");
     head.push_str("\r\n");
 
     if w.write_all(head.as_bytes()).is_err() {
@@ -3066,7 +2720,9 @@ fn serve_file(
             "    ↓ 开始下载 {} ({}) → {}",
             name,
             human_size(size),
-            w.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default()
+            w.peer_addr()
+                .map(|a| a.ip().to_string())
+                .unwrap_or_default()
         );
     }
 

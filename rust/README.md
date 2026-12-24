@@ -1,84 +1,58 @@
-# LanShare 2.1（Rust 版）
+# LanShare 2.3 · Windows x64
 
-把一个文件夹变成局域网内的文件管理器：任何设备用浏览器就能浏览、下载、打包下载、
-上传（文件或整个文件夹）、改名、删除。只用 Rust 标准库，**零第三方依赖**，单个 exe 双击即用。
+[下载图形版](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.3-windows.exe) · [旧版 2.1](https://github.com/YerayL/LanShare/releases/download/v2.1/LanShare-2.1-rust.exe) · [2.0 历史发布](https://github.com/YerayL/LanShare/releases/tag/v2.0)
 
-## 2.1 新增
+## 图形界面
 
-| 功能 | 说明 |
-|---|---|
-| 多网卡地址都列出来 | 以前只显示默认出口那一个地址，网线和 Wi-Fi 同时连两个路由器时会漏掉一条；现在枚举全部网卡，有线/无线分别列出，并标注网卡型号 |
-| 上传文件夹 | 工具条新增「上传文件夹」，选目录后按原结构在服务器上建同名文件夹；拖拽整个文件夹也可以，自动递归展开 |
+双击 EXE 打开原生 Windows 窗口，无需安装运行库。把文件夹或单个文件拖到窗口中，确认权限后点「开始共享」。首次运行时如需允许防火墙访问，请只选择可信的专用网络。
 
-## 2.0 引入
+- 发送文件时保留默认的只读模式。接收文件时先选择文件夹并关闭只读模式，此时也会允许重命名和软删除。单个文件始终只读。
+- 扫码和「复制链接」都包含口令。也可以在浏览器输入窗口中的地址，再手动输入口令。HTTP 传输未加密，请只在可信局域网使用。
+- 「在浏览器打开」通过本机回环地址预览共享页。局域网有多个私有 IPv4 地址时可点击地址切换二维码。网络变化后会自动刷新。
+- 最小化或点「收至托盘」保持服务运行。单击托盘图标恢复窗口，右键可复制链接、停止或退出。停止共享会断开现有传输并刷新口令。
+- 默认端口 8000，图形界面允许 1024–65535。端口占用时最多向后尝试 32 个端口。图形模式只接受私有 IPv4、链路本地地址和本机回环连接。
+- 网页删除的内容存放在共享根目录的 `.lanshare_trash` 下，文件名带有时间前缀。请通过本地文件管理器恢复。
 
-| 功能 | 说明 |
-|---|---|
-| 打包下载文件夹 | 点文件夹右侧的 ⬇，实时攒成 ZIP 流式下发（chunked），不落临时文件；支持单文件 4 GB 以上（ZIP64） |
-| 多选批量打包 | 每行复选框，可跨目录多选后一次打包成一个 zip |
-| 上传 | 多文件、拖拽到列表区、带进度条；同名自动改名成 `名字 (2).ext`，不会覆盖 |
-| 重命名 | 行尾 ✎，非法字符与重名都会被拦下 |
-| 删除 | 行尾 ✕，**软删除**：移到共享根目录的 `.lanshare_trash`，文件名前加时间戳 |
-| 只读模式 | `--readonly` / `--ro`：关掉上传/改名/删除，只留浏览、下载、打包 |
+## 命令行兼容
 
-`.lanshare_trash` 在列表里不显示、打包时跳过、接口层禁止操作，需要恢复时直接进这个
-目录把文件拖回来即可。
-
-## 多线路时看到的地址
-
-同时插网线和连 Wi-Fi 时，启动横幅会把每一条都列出来，每个都能用：
-
-```
-  局域网访问（发这个给其它设备，任一地址都能用）:
-    http://192.168.2.2:8000/   无线 Intel(R) Wi-Fi 6E AX211 160MHz
-    http://192.168.1.20:8000/  有线 Realtek PCIe GbE Family Controller
-    （同时有有线和无线，谁连哪个网络就用哪个地址）
-```
-
-地址来自 `GetAdaptersInfo`，取的是每张网卡当前的 IPv4，已过滤 127.x 与 169.254.x（未拿到
-DHCP 时的临时地址），默认出口那条排在最前。
-
-## 用法
-
-```
-LanShare.exe [路径] [端口] [选项]
-```
-
-| 参数 | 说明 |
-|---|---|
-| `路径` | 文件夹 = 共享整个目录；单个文件 = 只共享这一个文件。默认当前目录 |
-| `端口` | 默认 8000，被占用会自动往后顺延 |
-| `-p, --path <路径>` | 显式指定路径 |
-| `--port <端口>` | 显式指定端口 |
-| `--bind <地址>` | 只监听某个地址，如 `127.0.0.1`（仅本机） |
-| `--key <口令>` | 加访问口令，对方网址后要带 `?k=口令` |
-| `--readonly` / `--ro` | 只读模式，禁上传/改名/删除 |
-| `--quiet` | 不打印每个请求的日志 |
-| `-h, --help` | 帮助 |
+直接传入路径和端口会启动命令行服务。此模式延续 2.1 的默认设置，**共享文件夹允许写入且没有口令**。只发送文件时建议同时指定 `--readonly` 和 `--key`。
 
 ```bat
-LanShare.exe "D:\电影" 8000
-LanShare.exe "D:\ROM\7.2.0.2-202103112014-user-oce-d07afabc1c.zip" 8080
-LanShare.exe "D:\共享" 9000 --key 1234 --quiet
-LanShare.exe "D:\共享" 9000 --readonly
+LanShare-2.3-windows.exe --gui "D:\共享"
+LanShare-2.3-windows.exe --cli
+LanShare-2.3-windows.exe "D:\电影" 8000 --key 835124 --readonly
+LanShare-2.3-windows.exe "D:\接收" 9000 --key 835124
+LanShare-2.3-windows.exe "D:\文件.zip" 8080 --bind 127.0.0.1
 ```
 
-## 接口
+| 参数 | 作用 |
+| --- | --- |
+| 无参数或 `--gui [路径]` | 打开窗口，可预选共享内容 |
+| `--cli` | 进入交互式命令行，按提示输入路径及端口 |
+| `-p, --path`、`--port` | 显式指定路径和端口 |
+| `--bind` | 指定监听地址，默认所有 IPv4 接口 |
+| `--key` | 设置口令，访问链接带 `?k=口令` |
+| `--readonly`、`--ro` | 禁用写入 |
+| `--quiet` | 不打印每次请求的日志 |
+| `-h, --help` | 查看帮助 |
 
-| 方法与路径 | 作用 |
-|---|---|
-| `GET /?p=<路径>` | 目录列表页（含工具条、复选框、行内按钮） |
-| `GET /f?p=<文件>` | 下载单文件，支持 Range |
-| `GET /__api/zip?p=<路径>&p=<路径>&n=<名字>.zip` | 流式打包，`Transfer-Encoding: chunked` |
-| `POST /__api/delete` `{"paths":[...]}` | 软删除，返回 `{"ok":true,"deleted":[...],"failed":[...]}` |
-| `POST /__api/rename` `{"p":"/x","n":"y"}` | 改名，400 非法名 / 409 重名 / 404 源不存在 |
-| `POST /__api/upload?d=<目录>` | multipart（字段 `f`），支持多文件；加一个文本字段 `rel` 表示该文件要放进哪个子目录 |
+本程序为 Windows 图形子系统 EXE。需要 CMD 等待命令执行结束时，可用 `start /wait "" LanShare-2.3-windows.exe --cli`。
 
-上传目录的约定：每个文件段前面可以带一个 `rel` 文本段（相对路径，用 `/` 分隔），服务端
-逐级校验每个片段并建目录；带 `..`、非法字符或超出 32 层的一律跳过并计入 `failed`。
+## 网页与接口
 
-其它约定：单文件模式下所有写接口返回 403；未知 POST 返回 405；ZIP 单次最多 2000 条目
-（超出 413）；JSON 请求体上限 1 MB。
+Windows 与 Android 使用[同一份网页](../android/app/src/main/assets/index.html)，编译时内嵌。页面支持筛选、每页 100 项、跨目录多选、拖放和文件夹上传。上传重名时自动添加序号，浏览器无法提交空文件夹。
+
+| 请求 | 用途 |
+| --- | --- |
+| `GET /?p=/` | 文件管理页。命令行单文件模式保留 `GET /` 直接下载 |
+| `GET /__api/list?p=/` | 文件名、类型、字节数、修改时间和读写能力 |
+| `GET /f?p=/a.txt` | 下载单文件，支持 Range，兼容原有 `/a.txt` 路径 |
+| `GET /__api/zip?p=/a&p=/b&n=files.zip` | 多选流式打包，一次最多选择 200 项，合计最多 2,000 个条目 |
+| `POST /__api/upload?d=/` | multipart 文件字段 `f`，每个文件前可带相对目录字段 `rel`，最多 32 层 |
+| `POST /__api/rename` | `{"p":"/a.txt","n":"b.txt"}` |
+| `POST /__api/delete` | `{"paths":["/a","/b"]}`，每次最多 500 项 |
+
+使用窗口显示的 IP 和端口作为 Host，路径按 UTF-8 编码。启用口令时下载和接口请求须带 `k` 参数。命令行等客户端发送 POST 请带 `X-LanShare: 1` 和 `Content-Length`，浏览器需同源。JSON 请求体上限为 1 MiB。
 
 ## 实现要点
 
@@ -87,28 +61,25 @@ LanShare.exe "D:\共享" 9000 --readonly
   中央目录按需写 ZIP64 extra（tag `0x0001`），条目数 > 0xFFFE 或偏移 ≥ 4 GB 时再补
   ZIP64 EOCD + locator。
 - **multipart 流式解析**：`begin()/headers()/stream_to()` 三段式，只保留分隔符长度的
-  尾巴做匹配，内存恒定；文本字段（`rel`）限长 1 KB，超出即视为无效。
+  尾巴做匹配，内存恒定；文本字段（`rel`）限长 4 KiB，超出即视为无效。
 - **网卡枚举**：`GetAdaptersInfo` + `IP_ADAPTER_INFO` 链表，取每张网卡的 IP 列表、型号
   与介质类型（6 = 有线、71 = 无线）。
 - **JSON**：自写迷你解析器（对象/数组/字符串/数字/true/false/null，含 `\uXXXX`）。
-- **安全**：拒绝 `..`、反斜杠、NUL，真实路径二次校验防软链接逃逸；文件名白名单校验；
+- **安全**：拒绝 `..`、反斜杠、NUL，真实路径二次校验防软链接逃逸；文件名校验；
   `.lanshare_trash` 一律拒绝访问。
 
-## 自己编译
+## 编译与回归测试
 
-需要 Rust 1.70+ 与 MSVC 链接器（Visual Studio Build Tools 的 C++ 生成工具）。
+在装有 Rust stable、MSVC x64 C++ Build Tools 和 Windows SDK 的电脑上，打开 x64 Native Tools Command Prompt。保留仓库内的 Android 资源路径，在 `rust` 目录中执行以下命令。
 
 ```bat
-cargo build --release
+cargo test --locked
+cargo build --release --locked
 ```
 
-产物在 `target\release\LanShare.exe`。`Cargo.toml` 已开 `opt-level=3`、`lto="fat"`、
-`codegen-units=1`、`strip=true`、`panic="abort"`，编译无 warning。
+生成的 `target\release\LanShare.exe` 静态链接 CRT。图形界面使用 Win32、GDI+ 和本地二维码编码，无需 WebView。第三方许可见 [THIRD_PARTY.txt](THIRD_PARTY.txt)，也嵌入 EXE 的资源中。
 
-## 回归测试
-
-在仓库根目录执行下列脚本，目标为 `dist/LanShare-2.1-rust.exe`。测试只监听本机回环地址。
-测试工具需要 Python 3，运行 LanShare 本身无需安装 Python。
+以下命令在仓库根目录执行，使用 Python 3 标准库测试 `dist/LanShare-2.3-windows.exe`，只监听本机回环地址。
 
 ```bat
 python rust/tests/features.py
@@ -117,15 +88,4 @@ python rust/tests/directory.py
 python rust/tests/zip64.py
 ```
 
-前三组分别覆盖 82 项基础功能、11 项并发与单文件等补充场景、13 项文件夹上传行为。
-最后一组要写入一个超过 4 GiB 的文件和对应的 ZIP，需额外预留约 9 GiB 空间。
-它检查解压后的文件大小和全部条目的 CRC。
-
-## 已知限制
-
-- 没有登录系统，只适合可信局域网；需要限制写操作请开 `--readonly`
-- 不做 TLS
-- 首次运行 Windows 防火墙会弹窗，必须选“允许访问”
-- 空文件夹无法通过网页上传（浏览器本身就不会提交空目录）
-- 单个目录上万文件时列表页一次生成，打开会略慢
-- 打包是单请求现攒 ZIP，超大目录（几万文件）请分批
+前三组分别覆盖 102 项文件与网页操作、31 项并发与权限等补充场景、13 项目录上传行为。最后一组会写入一个超过 4 GiB 的测试文件及其 ZIP，检查文件大小和 CRC，需额外预留约 9 GiB 空间。
