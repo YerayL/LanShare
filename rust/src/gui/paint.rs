@@ -275,7 +275,9 @@ impl Ui {
                 .map(|k| format!("口令  {k}"))
                 .unwrap_or_else(|| "无口令".into());
             c.center(321, 27, &format!("{mode}     ·     {key}"), 16, true, DEEP);
-            let tip = if s.ips.len() > 1 {
+            let tip = if !s.history_saved {
+                "共享已启动，但未能保存本次端口和路径"
+            } else if s.ips.len() > 1 {
                 "点选下方地址可切换网卡和二维码"
             } else if s.local_only() {
                 "访问地址"

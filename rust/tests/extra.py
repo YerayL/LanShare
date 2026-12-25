@@ -3,7 +3,7 @@ import hashlib, http.client, json, os, shutil, socket, subprocess, sys, time
 from urllib.parse import quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RS = os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.3-windows.exe"))
+RS = os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.4-windows.exe"))
 ROOT = os.path.join(HERE, "_t2")
 
 passed = failed = 0

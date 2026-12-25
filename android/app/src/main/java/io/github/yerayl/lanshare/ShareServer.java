@@ -15,7 +15,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
-import java.net.BindException;
 import java.net.InetAddress;
 import java.net.ProtocolException;
 import java.net.ServerSocket;
@@ -35,6 +34,7 @@ import static io.github.yerayl.lanshare.Names.checkedPath;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 final class ShareServer implements Closeable {
+    static final int DEFAULT_PORT = 18000;
     private final Storage fs;
     private final byte[] html;
     private final String key;
@@ -56,13 +56,12 @@ final class ShareServer implements Closeable {
 
     synchronized int start(int port) throws IOException {
         if (listener != null || workers.isShutdown()) throw new IOException("服务已启动或关闭");
-        for (int i = 0; ; i++) {
-            try {
-                listener = new ServerSocket(port + i);
-                break;
-            } catch (BindException e) {
-                if (i == 20 || port + i == 65535) throw e;
-            }
+        try {
+            listener = new ServerSocket(port);
+        } catch (IOException unavailable) {
+            if (port == 0) throw unavailable;
+            // Let the OS choose and bind in one operation, even at the top of the range.
+            listener = new ServerSocket(0);
         }
         new Thread(this::acceptLoop, "LanShare").start();
         return listener.getLocalPort();

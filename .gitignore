@@ -7,6 +7,7 @@ local.properties
 *.keystore
 *.dpapi
 *.idsig
+dist/*-preview.apk
 
 # Rust 与回归测试
 rust/target/

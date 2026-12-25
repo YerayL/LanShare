@@ -1,6 +1,6 @@
-LanShare 2.3 · Windows x64
+LanShare 2.4 · Windows x64
 
-双击 LanShare-2.3-windows.exe 启动，无需安装。手机和电脑应连接同一个可信局域网。
+双击 LanShare-2.4-windows.exe 启动，无需安装。手机和电脑应连接同一个可信局域网。
 
 发送文件
 1. 把一个文件夹或单个文件拖进窗口，也可以点击选择按钮。
@@ -18,14 +18,17 @@ LanShare 2.3 · Windows x64
 使用提示
 · 二维码和复制出的链接包含口令。HTTP 传输未加密，用完请点「停止共享」。
 · 停止共享会中断现有传输，恢复只读并刷新口令。
-· 端口默认 8000，遇到占用会顺延。请以当前窗口显示的地址为准。
+· 默认端口 18000。图形版和命令行版在端口绑定失败后自动选择可用端口，请以实际地址为准。
+· 图形版下次打开会预填上次成功共享的文件或目录和实际端口，不自动共享。路径失效后需重新选择。
+· 图形版的记录保存在 %LOCALAPPDATA%\LanShare\last-share.bin，关闭程序后可删除此文件清空记录。
 · 其他设备无法访问时，请检查专用网络防火墙权限、Wi-Fi 客户端隔离和所选网卡。
 
 命令行
-LanShare-2.3-windows.exe --gui "D:\共享"
-LanShare-2.3-windows.exe --cli
-LanShare-2.3-windows.exe "D:\电影" 8000 --readonly --key 835124
-LanShare-2.3-windows.exe "D:\接收" 8000 --key 835124
+双击 LanShare-2.4-cli.exe 进入交互模式。命令行不读写图形版记录。
+LanShare-2.4-windows.exe --gui "D:\共享"
+LanShare-2.4-windows.exe --cli
+LanShare-2.4-cli.exe "D:\电影" 18000 --readonly --key 835124
+LanShare-2.4-cli.exe "D:\接收" 18000 --key 835124
 
 直接传入路径和端口会沿用旧命令行模式。命令行共享文件夹默认允许写入且没有口令。
 完整说明见 README.md。旧版下载 https://github.com/YerayL/LanShare/releases/tag/v2.1

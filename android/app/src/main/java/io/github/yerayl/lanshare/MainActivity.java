@@ -9,7 +9,6 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.content.UriPermission;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
@@ -60,20 +59,16 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 35) {
             getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         }
-        settings = getSharedPreferences("selection", MODE_PRIVATE);
-        String saved = settings.getString("uri", null);
-        if (saved != null) {
-            uri = Uri.parse(saved);
-            name = settings.getString("name", "");
-            single = settings.getBoolean("single", false);
-            writable = settings.getBoolean("writable", false);
-        }
+        settings = LastShare.settings(this);
         port = findViewById(R.id.port);
-        port.setText(settings.getString("port", "8000"));
+        port.setSaveEnabled(false);
+        port.setText(Integer.toString(LastShare.port(settings)));
         key = findViewById(R.id.key);
+        key.setSaveEnabled(false);
         randomKey();
         access = findViewById(R.id.access);
         readOnly = findViewById(R.id.readonly);
+        readOnly.setSaveEnabled(false);
         readOnly.setOnCheckedChangeListener((button, checked) -> describeAccess());
         toggle = findViewById(R.id.toggle);
         toggle.setOnClickListener(v -> {
@@ -95,6 +90,7 @@ public final class MainActivity extends Activity {
                     .putExtra(Intent.EXTRA_TEXT, displayed.link(selectedLink));
             startActivity(Intent.createChooser(send, "发送共享链接"));
         });
+        if (ShareService.session == null) restoreSelection();
     }
 
     private void randomKey() {
@@ -133,20 +129,30 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if ((request != FILE && request != FOLDER) || result != RESULT_OK ||
                 data == null || data.getData() == null) return;
-        Uri chosen = data.getData();
         boolean file = request == FILE;
-        int flags = data.getFlags() & (file ? READ : READ | WRITE);
+        readSelection(data.getData(), file, data.getFlags() & (file ? READ : READ | WRITE), false);
+    }
+
+    private void restoreSelection() {
+        String saved = settings.getString("uri", null);
+        if (saved != null) readSelection(Uri.parse(saved), settings.getBoolean("single", false), 0, true);
+    }
+
+    private void readSelection(Uri chosen, boolean file, int flags, boolean restoring) {
         selecting = true;
         render();
         worker.execute(() -> {
             try {
+                int granted = restoring ? LastShare.grants(getContentResolver(), chosen) : flags;
+                if (restoring && (granted & READ) == 0) throw new SecurityException();
                 String label = new SafStorage(getContentResolver(), chosen, file).stat("/").name;
-                runOnUiThread(() -> select(chosen, file, flags, label));
+                runOnUiThread(() -> select(chosen, file, granted, label));
             } catch (Exception e) {
                 runOnUiThread(() -> {
+                    if (isDestroyed()) return;
                     selecting = false;
                     render();
-                    toast("无法访问此位置，请重新选择");
+                    toast(restoring ? "上次共享的位置已失效或无权访问，请重新选择" : "无法访问此位置，请重新选择");
                 });
             }
         });
@@ -160,23 +166,6 @@ public final class MainActivity extends Activity {
         single = file;
         writable = !file && (flags & WRITE) != 0;
         readOnly.setChecked(true);
-        SharedPreferences.Editor edit = settings.edit().remove("uri").remove("name");
-        try {
-            getContentResolver().takePersistableUriPermission(chosen, flags);
-            edit.putString("uri", chosen.toString()).putString("name", label)
-                    .putBoolean("single", single).putBoolean("writable", writable);
-        } catch (SecurityException e) {
-            toast("此位置只允许临时访问，下次需重新选择");
-        }
-        edit.apply();
-        for (UriPermission grant : getContentResolver().getPersistedUriPermissions()) {
-            if (!grant.getUri().equals(chosen)) {
-                int oldFlags = (grant.isReadPermission() ? READ : 0) | (grant.isWritePermission() ? WRITE : 0);
-                try {
-                    getContentResolver().releasePersistableUriPermission(grant.getUri(), oldFlags);
-                } catch (SecurityException ignored) { /* grant already revoked */ }
-            }
-        }
         render();
     }
 
@@ -195,8 +184,8 @@ public final class MainActivity extends Activity {
         findViewById(R.id.config).setVisibility(active ? View.GONE : View.VISIBLE);
         findViewById(R.id.live).setVisibility(active ? View.VISIBLE : View.GONE);
         toggle.setText(active ? R.string.stop : R.string.start);
-        toggle.setEnabled(!selecting);
-        toggle.setAlpha(selecting ? 0.5f : 1f);
+        toggle.setEnabled(active || !selecting);
+        toggle.setAlpha(!active && selecting ? 0.5f : 1f);
         toggle.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
                 active ? 0xffad3f36 : 0xff00796b));
         TextView status = findViewById(R.id.status);
@@ -205,6 +194,7 @@ public final class MainActivity extends Activity {
         if (active) {
             if (session != displayed) {
                 displayed = session;
+                if (session.port > 0) port.setText(Integer.toString(session.port));
                 showLinks(session, 0);
             }
             return;
@@ -212,7 +202,10 @@ public final class MainActivity extends Activity {
         if (displayed != null) {
             randomKey();
             readOnly.setChecked(true);
+            if (ShareService.failure == null) port.setText(Integer.toString(LastShare.port(settings)));
             displayed = null;
+            // The activity may have been recreated while the service was running.
+            if (uri == null && !selecting) restoreSelection();
         }
         findViewById(R.id.folder).setEnabled(!selecting);
         findViewById(R.id.file).setEnabled(!selecting);
@@ -238,7 +231,7 @@ public final class MainActivity extends Activity {
         String value = port.getText().toString();
         int number;
         try {
-            number = value.isEmpty() ? 8000 : Integer.parseInt(value);
+            number = value.isEmpty() ? ShareServer.DEFAULT_PORT : Integer.parseInt(value);
         } catch (NumberFormatException e) {
             number = 0;
         }
@@ -261,11 +254,11 @@ public final class MainActivity extends Activity {
     }
 
     private void start(int number, String secret, boolean ro) {
-        settings.edit().putString("port", Integer.toString(number)).apply();
         ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
                 .hideSoftInputFromWindow(toggle.getWindowToken(), 0);
         Intent intent = new Intent(this, ShareService.class).setData(uri)
                 .putExtra("single", single).putExtra("name", name).putExtra("port", number)
+                .putExtra("writable", writable)
                 .putExtra("key", secret).putExtra("readonly", ro);
         try {
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);

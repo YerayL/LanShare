@@ -1,5 +1,8 @@
 //! LanShare — 局域网文件共享。Windows 无参数启动图形界面，命令行复用同一服务。
-#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(windows, not(test), not(feature = "console")),
+    windows_subsystem = "windows"
+)]
 
 #[cfg(windows)]
 mod gui;
@@ -17,9 +20,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// 同时把 100 个并发下载的内存开销控制在十几 MB。
 const BUF_SIZE: usize = 128 * 1024;
 const STACK_SIZE: usize = 192 * 1024;
-const DEFAULT_PORT: u16 = 8000;
-const SERVER_NAME: &str = "LanShare-rs/2.3";
-const VERSION: &str = "2.3";
+const DEFAULT_PORT: u16 = 18000;
+const SERVER_NAME: &str = concat!(
+    "LanShare-rs/",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR")
+);
+const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR")
+);
 const TRASH_NAME: &str = ".lanshare_trash";
 const ZIP64_LIMIT: u64 = 0xFFFF_FFFF;
 const MAX_ZIP_ITEMS: usize = 2000;
@@ -1225,11 +1237,14 @@ fn main() {
     #[cfg(windows)]
     {
         let arg = env::args_os().nth(1);
-        if arg.is_none() || arg.as_deref() == Some(std::ffi::OsStr::new("--gui")) {
+        if (arg.is_none() && !cfg!(feature = "console"))
+            || arg.as_deref() == Some(std::ffi::OsStr::new("--gui"))
+        {
             gui::run(env::args_os().nth(2).map(PathBuf::from));
             return;
         }
         // A GUI-subsystem executable doesn't otherwise inherit an interactive console.
+        #[cfg(not(feature = "console"))]
         unsafe {
             use windows_sys::Win32::System::Console::*;
             if AttachConsole(ATTACH_PARENT_PROCESS) == 0
@@ -1262,21 +1277,24 @@ fn print_help() {
         VERSION
     );
     println!("用法:");
-    println!("  LanShare.exe --gui [路径]     打开图形界面，无参数双击也可启动");
+    println!("  LanShare.exe --gui [路径]     打开图形界面");
     println!("  LanShare.exe --cli            交互式命令行");
     println!("  LanShare.exe [路径] [端口] [选项]\n");
     println!("选项:");
     println!("  -p, --path <路径>   要共享的文件夹或文件（默认当前目录）");
-    println!("      --port <端口>   监听端口（默认 {}）", DEFAULT_PORT);
+    println!(
+        "      --port <端口>   首选端口（默认 {}，绑定失败时自动分配）",
+        DEFAULT_PORT
+    );
     println!("      --bind <地址>   监听地址（默认 0.0.0.0）");
     println!("      --key <口令>    访问口令，对方需在网址后加 ?k=口令");
     println!("      --readonly      只读模式：关闭上传、重命名、删除");
     println!("      --quiet         不打印每个请求的日志");
     println!("  -h, --help          显示本帮助\n");
     println!("示例:");
-    println!("  LanShare.exe \"D:\\电影\" 8000");
-    println!("  LanShare.exe \"D:\\ROM\\update.zip\" 8080 --key 1234");
-    println!("  LanShare.exe \"D:\\共享\" 8000 --readonly");
+    println!("  LanShare.exe \"D:\\电影\" 18000");
+    println!("  LanShare.exe \"D:\\ROM\\update.zip\" 18080 --key 1234");
+    println!("  LanShare.exe \"D:\\共享\" 18000 --readonly");
 }
 
 fn run() -> i32 {
@@ -1347,7 +1365,7 @@ fn run() -> i32 {
         }
     };
     if port != server.port() {
-        println!("已改用端口 {}。", server.port());
+        println!("系统已分配端口 {}。", server.port());
     }
     let path = cfg
         .single

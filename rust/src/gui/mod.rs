@@ -1,8 +1,9 @@
 //! Win32 desktop shell. Only the UI thread owns windows, the tray icon and share.
+mod history;
 mod paint;
 mod shell;
 
-use super::{local_ips, percent_encode, pretty_path, service::Server, Config};
+use super::{local_ips, percent_encode, pretty_path, service::Server, Config, DEFAULT_PORT};
 use qrcodegen::{QrCode, QrCodeEcc};
 use std::cell::{Cell, RefCell};
 use std::mem::zeroed;
@@ -97,6 +98,7 @@ fn make_link(ip: &str, port: u16, key: Option<&str>) -> String {
 struct Sharing {
     server: Server,
     config: Arc<Config>,
+    history_saved: bool,
     ips: Vec<(String, String)>,
     index: usize,
     qr: Option<QrCode>,
@@ -167,11 +169,12 @@ impl Ui {
             .to_string()
     }
 
-    unsafe fn create_controls(&self) -> bool {
+    unsafe fn create_controls(&self, port: u16) -> bool {
+        let default_port = port.to_string();
         let buttons = [
             (FOLDER, "选择文件夹", 102, 216, 155, 42),
             (FILE, "选择单个文件", 269, 216, 155, 42),
-            (PORT, "8000", 58, 351, 112, 24),
+            (PORT, default_port.as_str(), 58, 351, 112, 24),
             (KEY, "", 213, 351, 172, 24),
             (RANDOM, "随机", 399, 342, 81, 42),
             (READ_ONLY, "只读模式", 47, 401, 432, 50),
@@ -329,6 +332,15 @@ impl Ui {
                 return;
             }
         };
+        // The selection may have been replaced since it was shown in the UI.
+        let unchanged = match &config.single {
+            Some(name) => self.single.get() && config.root.join(name) == path,
+            None => !self.single.get() && config.root == path,
+        };
+        if !unchanged {
+            self.error("共享路径或类型已改变，请重新选择。");
+            return;
+        }
         if config.key.is_none()
             && !self.confirm(if config.writable {
                 "没有设置口令，局域网内的其他设备都可以读写、重命名和删除共享内容。\n继续共享吗？"
@@ -345,7 +357,10 @@ impl Ui {
                 return;
             }
         };
+        let actual_port = server.port();
+        SetWindowTextW(self.control(PORT), wide(&actual_port.to_string()).as_ptr());
         let mut share = Sharing {
+            history_saved: history::save(actual_port, &path, self.single.get()).is_ok(),
             server,
             config,
             ips: networks(),
@@ -647,7 +662,7 @@ unsafe fn window(initial: Option<PathBuf>) -> bool {
     let hwnd = CreateWindowExW(
         0,
         class.as_ptr(),
-        wide("LanShare 2.3").as_ptr(),
+        wide(&format!("LanShare {}", super::VERSION)).as_ptr(),
         style,
         work.left + (avail_w - width) / 2,
         work.top + (avail_h - height) / 2,
@@ -661,13 +676,16 @@ unsafe fn window(initial: Option<PathBuf>) -> bool {
     if hwnd.is_null() {
         return false;
     }
+    let previous = history::load();
+    let port = previous.as_ref().map_or(DEFAULT_PORT, |s| s.port);
+    let restored = previous.filter(|s| initial.is_none() && s.still_valid());
     let ui = Box::new(Ui {
         hwnd,
         icon,
         scale,
         font: paint::font(scale, 16, 500),
-        path: RefCell::new(None),
-        single: Cell::new(false),
+        single: Cell::new(restored.as_ref().is_some_and(|s| s.single)),
+        path: RefCell::new(restored.map(|s| s.path)),
         readonly: Cell::new(true),
         share: RefCell::new(None),
         note: RefCell::new(String::new()),
@@ -675,7 +693,7 @@ unsafe fn window(initial: Option<PathBuf>) -> bool {
         taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
     });
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&*ui as *const Ui) as isize);
-    if !ui.create_controls() {
+    if !ui.create_controls(port) {
         DestroyWindow(hwnd);
         DeleteObject(ui.font);
         return false;
@@ -713,8 +731,8 @@ mod tests {
     #[test]
     fn links_keep_unicode_key_and_support_open_access() {
         assert_eq!(
-            make_link("192.168.1.8", 8000, None),
-            "http://192.168.1.8:8000/"
+            make_link("192.168.1.8", 18000, None),
+            "http://192.168.1.8:18000/"
         );
         let url = make_link("10.0.0.8", 9010, Some("中+&?#"));
         assert_eq!(url, "http://10.0.0.8:9010/?k=%E4%B8%AD%2B%26%3F%23");

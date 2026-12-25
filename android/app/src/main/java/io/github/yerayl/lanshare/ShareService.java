@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -87,7 +88,8 @@ public final class ShareService extends Service {
         try {
             startForeground(NOTIFICATION, notification("正在启动共享…"));
             changed();
-            worker.execute(() -> start(intent.getData(), single, pending, intent.getIntExtra("port", 8000)));
+            worker.execute(() -> start(intent.getData(), single, intent.getBooleanExtra("writable", false),
+                    pending, intent.getIntExtra("port", ShareServer.DEFAULT_PORT)));
         } catch (RuntimeException e) {
             failure = "无法启动前台服务，请检查系统权限";
             stopSelf();
@@ -95,7 +97,7 @@ public final class ShareService extends Service {
         return START_NOT_STICKY;
     }
 
-    private void start(Uri uri, boolean single, Session pending, int requestedPort) {
+    private void start(Uri uri, boolean single, boolean writable, Session pending, int requestedPort) {
         try {
             SafStorage storage = new SafStorage(getContentResolver(), uri, single);
             ShareServer http = new ShareServer(storage, webPage(), pending.key, pending.readOnly);
@@ -106,10 +108,18 @@ public final class ShareService extends Service {
                 return;
             }
             int port = http.start(requestedPort);
+            if (destroyed) return;
+            if (!LastShare.remember(this, uri, single, writable, port)) {
+                main.post(() -> {
+                    if (!destroyed) Toast.makeText(this, "此位置只允许临时访问，下次需重新选择",
+                            Toast.LENGTH_LONG).show();
+                });
+            }
             worker.scheduleWithFixedDelay(() -> {
                 List<String> addresses = addresses();
                 main.post(() -> {
-                    if (destroyed || (session.port == port && addresses.equals(session.addresses))) return;
+                    if (destroyed || session == null ||
+                            (session.port == port && addresses.equals(session.addresses))) return;
                     session = new Session(pending.name, pending.key, pending.readOnly, port, addresses);
                     String text = addresses.isEmpty() ? "等待连接局域网" :
                             addresses.get(0) + ":" + port + (pending.readOnly ? " · 只读" : " · 可读写");
@@ -120,7 +130,7 @@ public final class ShareService extends Service {
         } catch (Exception e) {
             main.post(() -> {
                 if (destroyed) return;
-                failure = e instanceof BindException ? "端口不可用，请更换端口" :
+                failure = e instanceof BindException ? "无法获取可用端口，请检查网络后重试" :
                         "共享启动失败，请检查网络并重新选择文件或文件夹";
                 stopSelf();
             });

@@ -1,6 +1,6 @@
-# LanShare 2.3 · Windows x64
+# LanShare 2.4 · Windows x64
 
-[下载图形版](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.3-windows.exe) · [旧版 2.1](https://github.com/YerayL/LanShare/releases/download/v2.1/LanShare-2.1-rust.exe) · [2.0 历史发布](https://github.com/YerayL/LanShare/releases/tag/v2.0)
+[下载图形版](https://github.com/YerayL/LanShare/releases/download/v2.4/LanShare-2.4-windows.exe) · [下载命令行版](https://github.com/YerayL/LanShare/releases/download/v2.4/LanShare-2.4-cli.exe) · [旧版 2.1](https://github.com/YerayL/LanShare/releases/download/v2.1/LanShare-2.1-rust.exe) · [2.0 历史发布](https://github.com/YerayL/LanShare/releases/tag/v2.0)
 
 ## 图形界面
 
@@ -10,24 +10,28 @@
 - 扫码和「复制链接」都包含口令。也可以在浏览器输入窗口中的地址，再手动输入口令。HTTP 传输未加密，请只在可信局域网使用。
 - 「在浏览器打开」通过本机回环地址预览共享页。局域网有多个私有 IPv4 地址时可点击地址切换二维码。网络变化后会自动刷新。
 - 最小化或点「收至托盘」保持服务运行。单击托盘图标恢复窗口，右键可复制链接、停止或退出。停止共享会断开现有传输并刷新口令。
-- 默认端口 8000，图形界面允许 1024–65535。端口占用时最多向后尝试 32 个端口。图形模式只接受私有 IPv4、链路本地地址和本机回环连接。
+- 首次默认使用 18000，可输入 1024–65535。若首选端口无法绑定，系统会自动分配空闲端口。请以窗口中的实际地址为准。图形模式只接受私有 IPv4、链路本地地址和本机回环连接。
+- 每次成功启动后，把实际端口和文件或目录路径保存在 `%LOCALAPPDATA%\LanShare\last-share.bin`。再次打开时预填这两个选项，默认只读并生成新口令，需要手动开始共享。只更改输入或选择其他内容不会覆盖上次记录。路径失效时保留端口，等待重新选择。关闭程序后删除这个文件即可清空记录。
 - 网页删除的内容存放在共享根目录的 `.lanshare_trash` 下，文件名带有时间前缀。请通过本地文件管理器恢复。
 
 ## 命令行兼容
 
+双击命令行版或在图形版加 `--cli` 进入交互模式。命令行默认端口为 18000，不读写图形版历史。首选端口绑定失败时，程序保持原监听地址，自动分配可用端口并打印实际地址。也可以指定 `--port 0` 让系统直接分配。
+
 直接传入路径和端口会启动命令行服务。此模式延续 2.1 的默认设置，**共享文件夹允许写入且没有口令**。只发送文件时建议同时指定 `--readonly` 和 `--key`。
 
 ```bat
-LanShare-2.3-windows.exe --gui "D:\共享"
-LanShare-2.3-windows.exe --cli
-LanShare-2.3-windows.exe "D:\电影" 8000 --key 835124 --readonly
-LanShare-2.3-windows.exe "D:\接收" 9000 --key 835124
-LanShare-2.3-windows.exe "D:\文件.zip" 8080 --bind 127.0.0.1
+LanShare-2.4-windows.exe --gui "D:\共享"
+LanShare-2.4-windows.exe --cli
+LanShare-2.4-cli.exe "D:\电影" 18000 --key 835124 --readonly
+LanShare-2.4-cli.exe "D:\接收" 9000 --key 835124
+LanShare-2.4-cli.exe "D:\文件.zip" 18080 --bind 127.0.0.1
 ```
 
 | 参数 | 作用 |
 | --- | --- |
-| 无参数或 `--gui [路径]` | 打开窗口，可预选共享内容 |
+| 无参数 | 图形版打开窗口，命令行版进入交互模式 |
+| `--gui [路径]` | 打开窗口，提供路径时优先使用此路径 |
 | `--cli` | 进入交互式命令行，按提示输入路径及端口 |
 | `-p, --path`、`--port` | 显式指定路径和端口 |
 | `--bind` | 指定监听地址，默认所有 IPv4 接口 |
@@ -36,7 +40,7 @@ LanShare-2.3-windows.exe "D:\文件.zip" 8080 --bind 127.0.0.1
 | `--quiet` | 不打印每次请求的日志 |
 | `-h, --help` | 查看帮助 |
 
-本程序为 Windows 图形子系统 EXE。需要 CMD 等待命令执行结束时，可用 `start /wait "" LanShare-2.3-windows.exe --cli`。
+独立命令行版会让终端等待程序结束。图形版使用 Windows 图形子系统。需要 CMD 等待命令执行结束时，可用 `start /wait "" LanShare-2.4-windows.exe --cli`。
 
 ## 网页与接口
 
@@ -75,17 +79,22 @@ Windows 与 Android 使用[同一份网页](../android/app/src/main/assets/index
 ```bat
 cargo test --locked
 cargo build --release --locked
+copy /Y target\release\LanShare.exe ..\dist\LanShare-2.4-windows.exe
+cargo test --locked --features console
+cargo build --release --locked --features console
+copy /Y target\release\LanShare.exe ..\dist\LanShare-2.4-cli.exe
 ```
 
-生成的 `target\release\LanShare.exe` 静态链接 CRT。图形界面使用 Win32、GDI+ 和本地二维码编码，无需 WebView。第三方许可见 [THIRD_PARTY.txt](THIRD_PARTY.txt)，也嵌入 EXE 的资源中。
+MSVC 构建静态链接 CRT。两种构建使用同一个输出文件名，请在下一次构建前复制产物。图形界面使用 Win32、GDI+ 和本地二维码编码，无需 WebView。第三方许可见 [THIRD_PARTY.txt](THIRD_PARTY.txt)，也嵌入 EXE 的资源中。
 
-以下命令在仓库根目录执行，使用 Python 3 标准库测试 `dist/LanShare-2.3-windows.exe`，只监听本机回环地址。
+以下命令在仓库根目录执行，使用 Python 3 标准库测试 `dist/` 中的两个 Windows 版本，只监听本机回环地址。
 
 ```bat
 python rust/tests/features.py
 python rust/tests/extra.py
 python rust/tests/directory.py
+python rust/tests/ports.py
 python rust/tests/zip64.py
 ```
 
-前三组分别覆盖 102 项文件与网页操作、31 项并发与权限等补充场景、13 项目录上传行为。最后一组会写入一个超过 4 GiB 的测试文件及其 ZIP，检查文件大小和 CRC，需额外预留约 9 GiB 空间。
+前三组分别覆盖 102 项文件与网页操作、31 项并发与权限等补充场景、13 项目录上传行为。第四组验证两个版本的默认端口、占用回退和实际下载。最后一组会写入一个超过 4 GiB 的测试文件及其 ZIP，检查文件大小和 CRC，需额外预留约 9 GiB 空间。

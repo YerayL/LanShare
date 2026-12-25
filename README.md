@@ -4,13 +4,21 @@
 
 | 共享设备 | 下载 | 说明 |
 | --- | --- | --- |
-| Windows x64 | [LanShare 2.3 图形版 EXE](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.3-windows.exe) | [Rust 单文件，兼容命令行](rust/README.md) |
-| Android 5.0 及以上 | [LanShare 2.2 APK](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.2-android.apk) | [原生 Android 版](android/README.md) |
+| Windows x64 | [2.4 图形版](https://github.com/YerayL/LanShare/releases/download/v2.4/LanShare-2.4-windows.exe) · [2.4 命令行版](https://github.com/YerayL/LanShare/releases/download/v2.4/LanShare-2.4-cli.exe) | [Windows 版说明](rust/README.md) |
+| Android 5.0 及以上 | [2.4 预览版 APK](https://github.com/YerayL/LanShare/releases/download/v2.4/LanShare-2.4-preview.apk) · [2.2 正式版 APK](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.2-android.apk) | [Android 版说明](android/README.md) |
 | Windows 旧版 | [LanShare 2.1 命令行 EXE](https://github.com/YerayL/LanShare/releases/download/v2.1/LanShare-2.1-rust.exe) | [2.0 及其他历史版本](https://github.com/YerayL/LanShare/releases) |
 
 [最新发布及校验值](https://github.com/YerayL/LanShare/releases/latest) · [仓库内安装包](dist/)
 
+Android 2.4 预览版安装后显示为「LanShare 测试版」。它使用独立包名和测试签名，与 2.2 正式版可以同时安装，文件授权和共享记录各自独立。
+
 **请只在可信局域网使用。** 文件和口令通过明文 HTTP 传输。二维码和复制的链接包含口令，请只交给接收人。传完后请停止共享。
+
+## 端口和上次共享
+
+2.4 首次使用端口 **18000**。如果端口被占用、被系统保留或无法绑定，程序会在同一监听地址上请求系统分配可用端口。请使用启动后显示的地址、链接或二维码。
+
+Windows 图形版和 Android 版会记住上次**成功启动**的实际端口和文件夹或单个文件。再次打开时，先核对内容，再点击「开始共享」。两端都默认只读，重新生成口令，不会自动开始共享。文件已移动或授权失效时请重新选择。命令行独立运行，不读写图形界面的记录。
 
 ## 从 Windows 共享
 
@@ -24,11 +32,11 @@
 3. 点「开始共享」。让另一台设备扫码，或点「复制链接」发送地址。若有多张网卡，点击地址即可切换二维码。
 4. 点「在浏览器打开」可在本机预览。最小化后共享会继续，右键托盘图标可复制链接、停止共享或退出。
 
-命令行用户可以用 `--cli` 回到交互模式，也可照旧传入路径和端口。**命令行共享文件夹默认可写且没有口令**，建议显式指定权限和口令。更多参数见 [Windows 版说明](rust/README.md)。
+双击命令行版可直接进入交互模式。图形版加 `--cli` 也可进入交互模式。**命令行共享文件夹默认可写且没有口令**，建议显式指定权限和口令。更多参数见 [Windows 版说明](rust/README.md)。
 
 ```bat
-LanShare-2.3-windows.exe "D:\共享" 8000 --key 835124 --readonly
-LanShare-2.3-windows.exe --gui "D:\接收"
+LanShare-2.4-cli.exe "D:\共享" 18000 --key 835124 --readonly
+LanShare-2.4-windows.exe --gui "D:\接收"
 ```
 
 ## 从手机共享
@@ -46,7 +54,7 @@ LanShare-2.3-windows.exe --gui "D:\接收"
 
 ## 功能与差异
 
-两端共用同一份网页，支持目录浏览、名称过滤、单文件下载、文件夹和多选 ZIP 打包、多文件及文件夹上传、重命名、只读模式和端口自动顺延。上传重名会加序号，浏览器不会上传空文件夹。下载支持 HTTP Range，安卓端需要存储服务能提供文件大小。
+两端共用同一份网页，支持目录浏览、名称过滤、单文件下载、文件夹和多选 ZIP 打包、多文件及文件夹上传、重命名、只读模式和自动选择可用端口。上传重名会加序号，浏览器不会上传空文件夹。下载支持 HTTP Range，安卓端需要存储服务能提供文件大小。
 
 | 功能 | Android | Windows |
 | --- | --- | --- |
@@ -61,6 +69,7 @@ LanShare-2.3-windows.exe --gui "D:\接收"
 
 ## 版本记录
 
+- **2.4** 默认端口改为 18000，绑定失败时由系统自动分配。Windows 图形版和 Android 版记住上次成功共享的内容及实际端口，另提供独立的 Windows 命令行版。
 - **2.3** 新增 Windows 图形界面、拖放、二维码、托盘和复制链接。两端共用网页，保留旧版下载。
 - **2.2** 新增 Android 版，支持扫码、后台共享和系统文件授权。电脑端保留 Rust 2.1，停止分发 Python 版。
 - **2.1** 显示多网卡地址，支持上传文件夹。

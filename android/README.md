@@ -1,6 +1,15 @@
-# LanShare Android 2.2
+# LanShare Android 2.4
+
+[下载 2.4 预览版](https://github.com/YerayL/LanShare/releases/download/v2.4/LanShare-2.4-preview.apk) · [下载 2.2 正式版](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.2-android.apk)
 
 手机作为 HTTP 服务器。应用使用系统文件选择器，无需「所有文件访问权限」。共享期间前台服务提供停止按钮，系统或用户终止服务后不会自动恢复共享。
+
+## 端口与文件选择
+
+- 首次启动默认端口为 18000，允许输入 1024–65535。绑定失败时由系统自动分配可用端口，地址和二维码使用实际端口。
+- 仅在共享成功启动后更新记录。下次打开会预填实际端口以及上次共享的文件夹或单个文件，默认只读，生成新口令。只选择内容或编辑端口不会改变记录。
+- 系统文件选择器需要授予持久访问权限。授权失效、文件已移动或存储服务只允许临时访问时，请重新选择。
+- 2.4 预览版安装后显示为「LanShare 测试版」，使用独立包名和测试签名。可以与 2.2 正式版同时安装，首次使用需重新选择共享内容。两者各自保存记录，互不覆盖。
 
 ## 构建与测试
 
@@ -11,7 +20,7 @@ gradlew.bat testDebugUnitTest lintDebug assembleDebug
 gradlew.bat assembleRelease
 ```
 
-macOS 和 Linux 使用 `./gradlew`。首次构建需要联网下载依赖。产物在 `app/build/outputs/apk/`。Debug 包使用调试签名。Release 构建输出未签名 APK，需用自己的密钥签名。
+macOS 和 Linux 使用 `./gradlew`。首次构建需要联网下载依赖。产物在 `app/build/outputs/apk/`。Debug 包使用调试签名，应用名为「LanShare 测试版」，包名为 `io.github.yerayl.lanshare.preview`，可与正式版同时安装。Release 构建输出未签名 APK，需用自己的密钥签名。
 
 ```text
 apksigner sign --ks release.p12 --out LanShare.apk app/build/outputs/apk/release/app-release-unsigned.apk
@@ -25,7 +34,7 @@ apksigner verify --min-sdk-version 21 --verbose --print-certs LanShare.apk
 - 最低 API 21，目标 API 35。Java 代码与网页资源内置于通用 APK，不依赖特定 CPU 架构或 Google Play 服务。
 - 文件夹采用 `ACTION_OPEN_DOCUMENT_TREE`，单文件采用 `ACTION_OPEN_DOCUMENT`。文件夹支持的写入操作由系统存储服务决定。部分云盘无法提供大小、随机读取或移动操作，建议选本机文件夹。
 - Android 5 和 6 不支持系统文档移动，关闭删除功能。Android 7 及以上先检查移动能力，失败时不会退回到永久删除。
-- 只展示私有 IPv4 地址，网络发生变化时自动刷新。端口可选 1024–65535，默认 8000，遇到占用最多尝试后续 20 个端口。连接失败时请检查两台设备是否互通、路由器是否启用了客户端隔离，或尝试热点。
+- 只展示私有 IPv4 地址，网络发生变化时自动刷新。连接失败时请检查两台设备是否互通、路由器是否启用了客户端隔离，或尝试热点。
 - 应用需要网络和前台服务权限。`CHANGE_NETWORK_STATE` 用于满足联网设备前台服务的启动条件。Android 13 起可以选择是否允许通知，拒绝后请到应用内停止共享。
 
 ## 接口
@@ -47,5 +56,5 @@ JSON 请求体上限为 1 MiB。只读模式和单文件共享拒绝所有写入
 ## 测试覆盖
 
 - `ShareServerTest` 使用本地套接字验证 HTTP 接口、授权、边界处理和流式传输。
-- `SafStorageTest` 在 Robolectric 的 API 21 与 35 上模拟系统文档服务，验证授权范围、上传、重名、软删除和前台服务的启停。
+- `SafStorageTest` 在 Robolectric 的 API 21 与 35 上模拟系统文档服务，验证授权范围、上传、重名、软删除、端口自动分配、成功记录恢复和前台服务的启停。
 - `MainActivityTest` 在同样的两个系统版本上验证文件选择、端口校验、链接切换和二维码解码。

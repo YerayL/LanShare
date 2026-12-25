@@ -19,15 +19,21 @@ pub(crate) struct Server {
 
 impl Server {
     pub fn start(cfg: Arc<Config>, bind_addr: &str, port: u16, lan_only: bool) -> io::Result<Self> {
-        let mut candidate = port;
-        let last = port.saturating_add(32);
-        let listener = loop {
-            match TcpListener::bind((bind_addr, candidate)) {
-                Ok(listener) => break listener,
-                Err(e) if e.kind() == ErrorKind::AddrInUse && candidate < last => candidate += 1,
-                Err(e) => return Err(e),
+        // A Windows exclusion can cover an entire block of ports. On failure,
+        // bind port zero on the same interface and keep this exact listener.
+        let listener = TcpListener::bind((bind_addr, port)).or_else(|first| {
+            if port == 0 {
+                return Err(first);
             }
-        };
+            TcpListener::bind((bind_addr, 0)).map_err(|fallback| {
+                io::Error::new(
+                    fallback.kind(),
+                    format!(
+                        "首选端口 {port} 绑定失败（{first}），自动分配端口也失败（{fallback}）"
+                    ),
+                )
+            })
+        })?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let stopping = Arc::new(AtomicBool::new(false));
@@ -137,10 +143,11 @@ mod tests {
     fn busy_port_falls_back_and_restarts() {
         let first = start(0);
         let port = first.port();
-        if port < u16::MAX {
-            let second = start(port);
-            assert!(second.port() > port && second.port() <= port.saturating_add(32));
-        }
+        let second = start(port);
+        assert_ne!(second.port(), 0);
+        assert_ne!(second.port(), port);
+        TcpStream::connect((HOST, second.port())).unwrap();
+        drop(second);
         drop(first);
         assert_eq!(start(port).port(), port);
     }

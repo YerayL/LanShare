@@ -1,9 +1,13 @@
 [package]
 name = "lanshare"
-version = "2.3.0"
+version = "2.4.0"
 edition = "2021"
 description = "LanShare 局域网文件共享"
 license = "MIT"
+
+[features]
+# Native console subsystem and interactive CLI on a no-argument launch.
+console = []
 
 [[bin]]
 name = "LanShare"

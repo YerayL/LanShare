@@ -293,7 +293,8 @@ public class ShareServerTest {
         try (ServerSocket busy = new ServerSocket(0)) {
             server = new ShareServer(store, new byte[0], "", true);
             port = server.start(busy.getLocalPort());
-            assertTrue(port > busy.getLocalPort());
+            assertTrue(port > 0 && port <= 65535);
+            assertNotEquals(busy.getLocalPort(), port);
             try (Socket client = new Socket("127.0.0.1", port)) {
                 client.setSoTimeout(3000);
                 String head = "HEAD /a.txt HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\n\r\n";

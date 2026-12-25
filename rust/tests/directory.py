@@ -29,7 +29,7 @@ def wait(port, timeout=30):
 
 
 def main():
-    cmd = [os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.3-windows.exe"))]
+    cmd = [os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.4-windows.exe"))]
     port = 9101
     for p in (port, port + 1, port + 2):
         try:
