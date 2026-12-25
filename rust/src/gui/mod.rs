@@ -3,7 +3,10 @@ mod history;
 mod paint;
 mod shell;
 
-use super::{local_ips, percent_encode, pretty_path, service::Server, Config, DEFAULT_PORT};
+use super::{
+    local_ips, percent_encode, pretty_path, service::Server, Config, LanAddress, DEFAULT_PORT,
+};
+use history::NetworkChoice;
 use qrcodegen::{QrCode, QrCodeEcc};
 use std::cell::{Cell, RefCell};
 use std::mem::zeroed;
@@ -74,16 +77,49 @@ fn fresh_key() -> Option<String> {
     }
 }
 
-fn networks() -> Vec<(String, String)> {
+fn networks() -> Vec<LanAddress> {
     let mut ips = local_ips();
-    ips.retain(|(ip, _)| {
-        ip.parse::<Ipv4Addr>()
+    ips.retain(|entry| {
+        entry
+            .ip
+            .parse::<Ipv4Addr>()
             .is_ok_and(|v| v.is_private() || v.is_link_local())
     });
     if ips.is_empty() {
-        ips.push(("127.0.0.1".into(), "仅本机".into()));
+        ips.push(LanAddress {
+            ip: "127.0.0.1".into(),
+            label: "仅本机".into(),
+            adapter: String::new(),
+        });
     }
     ips
+}
+
+// Pick only from live addresses. DHCP may assign a new IP to the same card,
+// and the adapter list may be reordered when the default route changes.
+fn matching_network(ips: &[LanAddress], adapter: &str, ip: &str) -> Option<usize> {
+    if !adapter.is_empty() {
+        let matches = |entry: &LanAddress| entry.adapter.eq_ignore_ascii_case(adapter);
+        if let Some(index) = ips
+            .iter()
+            .position(|entry| matches(entry) && entry.ip == ip)
+            .or_else(|| ips.iter().position(matches))
+        {
+            return Some(index);
+        }
+    }
+    ips.iter().position(|entry| entry.ip == ip)
+}
+
+fn selected_network(
+    ips: &[LanAddress],
+    preferred: Option<&NetworkChoice>,
+    current: Option<&LanAddress>,
+) -> usize {
+    preferred
+        .and_then(|p| matching_network(ips, &p.adapter, &p.ip))
+        .or_else(|| current.and_then(|c| matching_network(ips, &c.adapter, &c.ip)))
+        .unwrap_or(0)
 }
 
 fn make_link(ip: &str, port: u16, key: Option<&str>) -> String {
@@ -99,7 +135,9 @@ struct Sharing {
     server: Server,
     config: Arc<Config>,
     history_saved: bool,
-    ips: Vec<(String, String)>,
+    ips: Vec<LanAddress>,
+    preferred: Option<NetworkChoice>,
+    network_saved: bool,
     index: usize,
     qr: Option<QrCode>,
 }
@@ -109,7 +147,7 @@ impl Sharing {
         let ip = if preview {
             "127.0.0.1"
         } else {
-            &self.ips[self.index].0
+            &self.ips[self.index].ip
         };
         make_link(ip, self.server.port(), self.config.key.as_deref())
     }
@@ -119,22 +157,30 @@ impl Sharing {
         self.qr = QrCode::encode_text(&self.link(false), QrCodeEcc::Medium).ok();
     }
 
+    fn choose_network(&mut self, index: usize) {
+        self.select(index);
+        let chosen = &self.ips[index];
+        let preferred = NetworkChoice {
+            adapter: chosen.adapter.clone(),
+            ip: chosen.ip.clone(),
+        };
+        self.network_saved = preferred.save().is_ok();
+        self.preferred = Some(preferred);
+    }
+
     fn refresh(&mut self) -> bool {
         let next = networks();
         if next == self.ips {
             return false;
         }
-        let index = next
-            .iter()
-            .position(|entry| entry.0 == self.ips[self.index].0)
-            .unwrap_or(0);
+        let index = selected_network(&next, self.preferred.as_ref(), self.ips.get(self.index));
         self.ips = next;
         self.select(index);
         true
     }
 
     fn local_only(&self) -> bool {
-        self.ips[self.index].0 == "127.0.0.1"
+        self.ips[self.index].ip == "127.0.0.1"
     }
 }
 
@@ -359,15 +405,20 @@ impl Ui {
         };
         let actual_port = server.port();
         SetWindowTextW(self.control(PORT), wide(&actual_port.to_string()).as_ptr());
+        let ips = networks();
+        let preferred = NetworkChoice::load();
+        let index = selected_network(&ips, preferred.as_ref(), None);
         let mut share = Sharing {
             history_saved: history::save(actual_port, &path, self.single.get()).is_ok(),
             server,
             config,
-            ips: networks(),
-            index: 0,
+            ips,
+            preferred,
+            network_saved: true,
+            index,
             qr: None,
         };
-        share.select(0);
+        share.select(index);
         *self.share.borrow_mut() = Some(share);
         self.sync();
         SetFocus(self.control(COPY));
@@ -434,14 +485,14 @@ impl Ui {
         if popup.is_null() {
             return;
         }
-        for (i, (ip, label)) in ips.iter().enumerate() {
+        for (i, entry) in ips.iter().enumerate() {
             let flags = MF_STRING
                 | if i == current {
                     MF_CHECKED
                 } else {
                     MF_UNCHECKED
                 };
-            let caption = format!("{ip}     {}", label.replace('&', "&&"));
+            let caption = format!("{}     {}", entry.ip, entry.label.replace('&', "&&"));
             AppendMenuW(popup, flags, i + 1, wide(&caption).as_ptr());
         }
         let mut rect = zeroed();
@@ -458,9 +509,14 @@ impl Ui {
         DestroyMenu(popup);
         if choice > 0 {
             let mut share = self.share.borrow_mut();
-            if let Some(s) = share.as_mut() {
-                if let Some(i) = s.ips.iter().position(|v| v.0 == ips[choice as usize - 1].0) {
-                    s.select(i);
+            if let (Some(s), Some(chosen)) = (share.as_mut(), ips.get(choice as usize - 1)) {
+                // A timer may have refreshed the list while the menu was open.
+                if let Some(i) = s
+                    .ips
+                    .iter()
+                    .position(|v| v.ip == chosen.ip && v.adapter == chosen.adapter)
+                {
+                    s.choose_network(i);
                 }
             }
             drop(share);
@@ -727,6 +783,36 @@ unsafe fn window(initial: Option<PathBuf>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qr_uses_live_address_and_recovers_explicit_choice_after_disconnect() {
+        let addr = |id: &str, ip: &str| LanAddress {
+            adapter: id.into(),
+            ip: ip.into(),
+            label: id.into(),
+        };
+        let cable = addr("cable", "10.0.0.8");
+        let wifi = addr("wifi", "192.168.2.7");
+        let renewed = addr("wifi", "192.168.2.77");
+        let choice = NetworkChoice {
+            adapter: "WIFI".into(),
+            ip: wifi.ip.clone(),
+        };
+        let pick = |ips: &[LanAddress], now: Option<&LanAddress>| {
+            selected_network(ips, Some(&choice), now)
+        };
+        assert_eq!(pick(&[cable.clone(), wifi.clone()], None), 1);
+        assert_eq!(pick(&[wifi.clone(), cable.clone()], None), 0);
+        assert_eq!(pick(&[renewed.clone(), wifi.clone()], None), 1);
+        assert_eq!(pick(std::slice::from_ref(&cable), Some(&wifi)), 0);
+        assert_eq!(pick(&[cable.clone(), renewed], Some(&cable)), 1);
+        assert_eq!(pick(&[addr("", "127.0.0.1")], None), 0);
+        assert_eq!(
+            selected_network(&[wifi.clone(), cable.clone()], None, Some(&cable)),
+            1
+        );
+        assert_eq!(selected_network(&[wifi, cable], None, None), 0);
+    }
 
     #[test]
     fn links_keep_unicode_key_and_support_open_access() {

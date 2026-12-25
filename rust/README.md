@@ -1,6 +1,6 @@
-# LanShare 2.4 · Windows x64
+# LanShare 2.4.1 · Windows x64
 
-[下载图形版](https://github.com/YerayL/LanShare/releases/download/v2.4/LanShare-2.4-windows.exe) · [下载命令行版](https://github.com/YerayL/LanShare/releases/download/v2.4/LanShare-2.4-cli.exe) · [旧版 2.1](https://github.com/YerayL/LanShare/releases/download/v2.1/LanShare-2.1-rust.exe) · [2.0 历史发布](https://github.com/YerayL/LanShare/releases/tag/v2.0)
+[下载图形版](../dist/LanShare-2.4.1-windows.exe) · [下载命令行版](../dist/LanShare-2.4.1-cli.exe) · [旧版 2.1](https://github.com/YerayL/LanShare/releases/download/v2.1/LanShare-2.1-rust.exe) · [2.0 历史发布](https://github.com/YerayL/LanShare/releases/tag/v2.0)
 
 ## 图形界面
 
@@ -8,7 +8,9 @@
 
 - 发送文件时保留默认的只读模式。接收文件时先选择文件夹并关闭只读模式，此时也会允许重命名和软删除。单个文件始终只读。
 - 扫码和「复制链接」都包含口令。也可以在浏览器输入窗口中的地址，再手动输入口令。HTTP 传输未加密，请只在可信局域网使用。
-- 「在浏览器打开」通过本机回环地址预览共享页。局域网有多个私有 IPv4 地址时可点击地址切换二维码。网络变化后会自动刷新。
+- 「在浏览器打开」通过本机回环地址预览共享页。有多个局域网地址时，点击二维码下方的地址切换网络。二维码和复制链接始终使用新选的地址。
+- 手动选中的网卡标识和 IP 单独保存在 `%LOCALAPPDATA%\LanShare\last-network.txt`，不保存口令或完整链接。下次共享优先使用相同网卡的当前地址。网卡暂时断开时改用其他可用地址，重新连接后自动切回。关闭程序后可删除此文件清除选择。
+- 图形版和命令行版都会从自动显示的地址中排除 Hyper-V 和 vEthernet 网卡。监听范围不受影响，命令行仍可使用 `--bind` 指定监听地址。
 - 最小化或点「收至托盘」保持服务运行。单击托盘图标恢复窗口，右键可复制链接、停止或退出。停止共享会断开现有传输并刷新口令。
 - 首次默认使用 18000，可输入 1024–65535。若首选端口无法绑定，系统会自动分配空闲端口。请以窗口中的实际地址为准。图形模式只接受私有 IPv4、链路本地地址和本机回环连接。
 - 每次成功启动后，把实际端口和文件或目录路径保存在 `%LOCALAPPDATA%\LanShare\last-share.bin`。再次打开时预填这两个选项，默认只读并生成新口令，需要手动开始共享。只更改输入或选择其他内容不会覆盖上次记录。路径失效时保留端口，等待重新选择。关闭程序后删除这个文件即可清空记录。
@@ -21,11 +23,11 @@
 直接传入路径和端口会启动命令行服务。此模式延续 2.1 的默认设置，**共享文件夹允许写入且没有口令**。只发送文件时建议同时指定 `--readonly` 和 `--key`。
 
 ```bat
-LanShare-2.4-windows.exe --gui "D:\共享"
-LanShare-2.4-windows.exe --cli
-LanShare-2.4-cli.exe "D:\电影" 18000 --key 835124 --readonly
-LanShare-2.4-cli.exe "D:\接收" 9000 --key 835124
-LanShare-2.4-cli.exe "D:\文件.zip" 18080 --bind 127.0.0.1
+LanShare-2.4.1-windows.exe --gui "D:\共享"
+LanShare-2.4.1-windows.exe --cli
+LanShare-2.4.1-cli.exe "D:\电影" 18000 --key 835124 --readonly
+LanShare-2.4.1-cli.exe "D:\接收" 9000 --key 835124
+LanShare-2.4.1-cli.exe "D:\文件.zip" 18080 --bind 127.0.0.1
 ```
 
 | 参数 | 作用 |
@@ -40,7 +42,7 @@ LanShare-2.4-cli.exe "D:\文件.zip" 18080 --bind 127.0.0.1
 | `--quiet` | 不打印每次请求的日志 |
 | `-h, --help` | 查看帮助 |
 
-独立命令行版会让终端等待程序结束。图形版使用 Windows 图形子系统。需要 CMD 等待命令执行结束时，可用 `start /wait "" LanShare-2.4-windows.exe --cli`。
+独立命令行版会让终端等待程序结束。图形版使用 Windows 图形子系统。需要 CMD 等待命令执行结束时，可用 `start /wait "" LanShare-2.4.1-windows.exe --cli`。
 
 ## 网页与接口
 
@@ -66,8 +68,7 @@ Windows 与 Android 使用[同一份网页](../android/app/src/main/assets/index
   ZIP64 EOCD + locator。
 - **multipart 流式解析**：`begin()/headers()/stream_to()` 三段式，只保留分隔符长度的
   尾巴做匹配，内存恒定；文本字段（`rel`）限长 4 KiB，超出即视为无效。
-- **网卡枚举**：`GetAdaptersInfo` + `IP_ADAPTER_INFO` 链表，取每张网卡的 IP 列表、型号
-  与介质类型（6 = 有线、71 = 无线）。
+- **网卡枚举**使用 `GetAdaptersAddresses` 读取在线网卡的标识、别名、描述和 IPv4 地址。按网卡名称和描述过滤 Hyper-V 后，再将可用的默认出口排到首位。
 - **JSON**：自写迷你解析器（对象/数组/字符串/数字/true/false/null，含 `\uXXXX`）。
 - **安全**：拒绝 `..`、反斜杠、NUL，真实路径二次校验防软链接逃逸；文件名校验；
   `.lanshare_trash` 一律拒绝访问。
@@ -79,10 +80,10 @@ Windows 与 Android 使用[同一份网页](../android/app/src/main/assets/index
 ```bat
 cargo test --locked
 cargo build --release --locked
-copy /Y target\release\LanShare.exe ..\dist\LanShare-2.4-windows.exe
+copy /Y target\release\LanShare.exe ..\dist\LanShare-2.4.1-windows.exe
 cargo test --locked --features console
 cargo build --release --locked --features console
-copy /Y target\release\LanShare.exe ..\dist\LanShare-2.4-cli.exe
+copy /Y target\release\LanShare.exe ..\dist\LanShare-2.4.1-cli.exe
 ```
 
 MSVC 构建静态链接 CRT。两种构建使用同一个输出文件名，请在下一次构建前复制产物。图形界面使用 Win32、GDI+ 和本地二维码编码，无需 WebView。第三方许可见 [THIRD_PARTY.txt](THIRD_PARTY.txt)，也嵌入 EXE 的资源中。

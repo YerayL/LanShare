@@ -6,12 +6,14 @@
 
 #[cfg(windows)]
 mod gui;
+mod network;
 mod service;
 
+use network::{local_ips, LanAddress};
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
-use std::net::{IpAddr, TcpStream, UdpSocket};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -21,17 +23,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const BUF_SIZE: usize = 128 * 1024;
 const STACK_SIZE: usize = 192 * 1024;
 const DEFAULT_PORT: u16 = 18000;
-const SERVER_NAME: &str = concat!(
-    "LanShare-rs/",
-    env!("CARGO_PKG_VERSION_MAJOR"),
-    ".",
-    env!("CARGO_PKG_VERSION_MINOR")
-);
-const VERSION: &str = concat!(
-    env!("CARGO_PKG_VERSION_MAJOR"),
-    ".",
-    env!("CARGO_PKG_VERSION_MINOR")
-);
+const SERVER_NAME: &str = concat!("LanShare-rs/", env!("CARGO_PKG_VERSION"));
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const TRASH_NAME: &str = ".lanshare_trash";
 const ZIP64_LIMIT: u64 = 0xFFFF_FFFF;
 const MAX_ZIP_ITEMS: usize = 2000;
@@ -243,144 +236,6 @@ fn pretty_path(p: &Path) -> String {
     } else {
         s
     }
-}
-
-fn local_ips() -> Vec<(String, String)> {
-    // 枚举所有网卡：只靠默认路由那一个 UDP connect 的地址，
-    // 同时插网线和连 Wi-Fi 时会漏掉另一条线路
-    let mut items: Vec<(String, String)> = win_adapters();
-    let default = default_route_ip();
-    if let Some(d) = default {
-        if let Some(pos) = items.iter().position(|(ip, _)| *ip == d) {
-            let first = items.remove(pos);
-            items.insert(0, first);
-        } else {
-            items.insert(0, (d, String::from("默认出口")));
-        }
-    }
-    items
-}
-
-/// 默认出口网卡地址；UDP connect 不会真发包，只是让系统选路由
-fn default_route_ip() -> Option<String> {
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("8.8.8.8:80").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                if let IpAddr::V4(ip) = addr.ip() {
-                    if !ip.is_loopback() {
-                        return Some(ip.to_string());
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-#[repr(C)]
-struct IpAddrString {
-    next: *mut IpAddrString,
-    ip: [u8; 16],
-    mask: [u8; 16],
-    context: u32,
-}
-
-#[repr(C)]
-struct IpAdapterInfo {
-    next: *mut IpAdapterInfo,
-    combo_index: u32,
-    adapter_name: [u8; 260],
-    description: [u8; 132],
-    address_length: u32,
-    address: [u8; 8],
-    index: u32,
-    if_type: u32,
-    dhcp_enabled: u32,
-    current_ip: *mut IpAddrString,
-    ip_list: IpAddrString,
-    gateway_list: IpAddrString,
-    dhcp_server: IpAddrString,
-    have_wins: i32,
-    primary_wins: IpAddrString,
-    secondary_wins: IpAddrString,
-    lease_obtained: u32,
-    lease_expires: u32,
-}
-
-#[cfg(windows)]
-#[link(name = "iphlpapi")]
-extern "system" {
-    fn GetAdaptersInfo(info: *mut IpAdapterInfo, size: *mut u32) -> u32;
-}
-
-fn cstr(bytes: &[u8]) -> String {
-    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    String::from_utf8_lossy(&bytes[..end]).trim().to_string()
-}
-
-#[cfg(windows)]
-fn win_adapters() -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut size: u32 = 0;
-    unsafe {
-        GetAdaptersInfo(std::ptr::null_mut(), &mut size);
-    }
-    if size == 0 {
-        return out;
-    }
-    let mut buf = vec![0u8; size as usize];
-    let rc = unsafe { GetAdaptersInfo(buf.as_mut_ptr() as *mut IpAdapterInfo, &mut size) };
-    if rc != 0 {
-        return out;
-    }
-    let mut node = buf.as_ptr() as *const IpAdapterInfo;
-    let mut guard = 0;
-    while !node.is_null() && guard < 256 {
-        guard += 1;
-        let info = unsafe { &*node };
-        let desc = cstr(&info.description);
-        let kind = match info.if_type {
-            6 => "有线",
-            71 => "无线",
-            24 => "回环",
-            23 | 243 => "虚拟",
-            131 => "隧道",
-            _ => "",
-        };
-        let label = if kind.is_empty() {
-            desc.clone()
-        } else if desc.is_empty() {
-            kind.to_string()
-        } else {
-            format!("{} {}", kind, desc)
-        };
-        let mut cur: *const IpAddrString = &info.ip_list as *const IpAddrString;
-        while !cur.is_null() {
-            let addr = unsafe { &*cur };
-            let ip = cstr(&addr.ip);
-            if !ip.is_empty() && ip != "0.0.0.0" {
-                out.push((ip, label.clone()));
-            }
-            cur = addr.next;
-        }
-        node = info.next;
-    }
-    // 去掉 127/169.254 与重复地址，保留首次出现的顺序
-    let mut seen: Vec<String> = Vec::new();
-    out.retain(|(ip, _)| {
-        if ip.starts_with("127.") || ip.starts_with("169.254.") || seen.iter().any(|s| s == ip) {
-            false
-        } else {
-            seen.push(ip.clone());
-            true
-        }
-    });
-    out
-}
-
-#[cfg(not(windows))]
-fn win_adapters() -> Vec<(String, String)> {
-    Vec::new()
 }
 
 // ============================================================ 文件名处理
@@ -1452,12 +1307,12 @@ fn print_banner(
             println!("  局域网访问（发这个给其它设备，任一地址都能用）:");
             let urls: Vec<String> = ips
                 .iter()
-                .map(|(ip, _)| format!("http://{}:{}/{}", ip, port, suffix))
+                .map(|entry| format!("http://{}:{}/{}", entry.ip, port, suffix))
                 .collect();
             let width = urls.iter().map(|u| u.chars().count()).max().unwrap_or(0);
-            for (url, (_ip, label)) in urls.iter().zip(ips.iter()) {
+            for (url, entry) in urls.iter().zip(ips.iter()) {
                 let pad = width - url.chars().count();
-                println!("    {}{}   {}", url, " ".repeat(pad), label);
+                println!("    {}{}   {}", url, " ".repeat(pad), entry.label);
             }
             if ips.len() > 1 {
                 println!("    （同时有有线和无线，谁连哪个网络就用哪个地址）");

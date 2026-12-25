@@ -79,13 +79,13 @@ public final class MainActivity extends Activity {
         findViewById(R.id.folder).setOnClickListener(v -> choose(false));
         findViewById(R.id.file).setOnClickListener(v -> choose(true));
         findViewById(R.id.copy).setOnClickListener(v -> {
-            if (displayed == null) return;
+            if (displayed == null || selectedLink < 0) return;
             ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(ClipData.newPlainText("LanShare", displayed.link(selectedLink)));
             if (Build.VERSION.SDK_INT < 33) toast("已复制共享链接");
         });
         findViewById(R.id.send).setOnClickListener(v -> {
-            if (displayed == null) return;
+            if (displayed == null || selectedLink < 0) return;
             Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
                     .putExtra(Intent.EXTRA_TEXT, displayed.link(selectedLink));
             startActivity(Intent.createChooser(send, "发送共享链接"));
@@ -195,7 +195,7 @@ public final class MainActivity extends Activity {
             if (session != displayed) {
                 displayed = session;
                 if (session.port > 0) port.setText(Integer.toString(session.port));
-                showLinks(session, 0);
+                showLinks(session, LanAddress.preferred(settings, session.addresses));
             }
             return;
         }
@@ -283,6 +283,7 @@ public final class MainActivity extends Activity {
                 session.key.isEmpty() ? "无口令" : getString(R.string.key_display, session.key)));
         boolean ready = !session.addresses.isEmpty();
         ImageView image = findViewById(R.id.qr);
+        image.setImageDrawable(null);
         image.setVisibility(ready ? View.VISIBLE : View.GONE);
         findViewById(R.id.sendRow).setVisibility(ready ? View.VISIBLE : View.GONE);
         TextView help = findViewById(R.id.instructions);
@@ -297,14 +298,17 @@ public final class MainActivity extends Activity {
             Button link = new Button(this, null, 0, R.style.Secondary);
             link.setAllCaps(false);
             link.setGravity(android.view.Gravity.CENTER);
-            link.setText(getString(R.string.address, session.addresses.get(i), Integer.toString(session.port)));
+            link.setText(getString(R.string.address, session.addresses.get(i).ip, Integer.toString(session.port)));
             link.setBackgroundResource(i == index ? R.drawable.soft : R.drawable.field);
-            link.setOnClickListener(v -> showLinks(session, choice));
+            link.setOnClickListener(v -> {
+                if (session != ShareService.session) return;
+                session.addresses.get(choice).remember(settings);
+                showLinks(session, choice);
+            });
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
             if (i > 0) params.topMargin = Math.round(6 * getResources().getDisplayMetrics().density);
             links.addView(link, params);
         }
-        image.setImageDrawable(null);
         worker.execute(() -> {
             try {
                 Bitmap code = qr(session.link(index));
@@ -312,7 +316,9 @@ public final class MainActivity extends Activity {
                     if (session == displayed && selectedLink == index) image.setImageBitmap(code);
                 });
             } catch (WriterException | IllegalArgumentException ignored) {
-                runOnUiThread(() -> image.setVisibility(View.GONE));
+                runOnUiThread(() -> {
+                    if (session == displayed && selectedLink == index) image.setVisibility(View.GONE);
+                });
             }
         });
     }

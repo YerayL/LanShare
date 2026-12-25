@@ -2,6 +2,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::net::Ipv4Addr;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
@@ -11,16 +12,59 @@ pub(super) struct LastShare {
     pub single: bool,
 }
 
-fn location() -> io::Result<PathBuf> {
+fn location(name: &str) -> io::Result<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .filter(|base| base.is_absolute())
-        .map(|base| base.join("LanShare").join("last-share.bin"))
+        .map(|base| base.join("LanShare").join(name))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA"))
 }
 
 pub(super) fn load() -> Option<LastShare> {
-    read_at(&location().ok()?)
+    read_at(&location("last-share.bin").ok()?)
+}
+
+// Keep the user's explicit choice separate from automatic address changes and
+// the existing 2.4 share record. Never persist the full URL or the access key.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct NetworkChoice {
+    pub adapter: String,
+    pub ip: String,
+}
+
+impl NetworkChoice {
+    pub fn load() -> Option<Self> {
+        Self::read(&location("last-network.txt").ok()?)
+    }
+
+    fn read(file: &Path) -> Option<Self> {
+        let mut text = String::new();
+        File::open(file)
+            .ok()?
+            .take(513)
+            .read_to_string(&mut text)
+            .ok()?;
+        let (ip, adapter) = text.split_once('\n')?;
+        let addr: Ipv4Addr = ip.parse().ok()?;
+        if text.len() > 512
+            || adapter.chars().any(char::is_control)
+            || !(addr.is_private() || addr.is_link_local())
+        {
+            return None;
+        }
+        Some(Self {
+            adapter: adapter.into(),
+            ip: ip.into(),
+        })
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        self.write(&location("last-network.txt")?)
+    }
+
+    fn write(&self, file: &Path) -> io::Result<()> {
+        replace(file, |f| write!(f, "{}\n{}", self.ip, self.adapter))
+    }
 }
 
 fn read_at(file: &Path) -> Option<LastShare> {
@@ -71,8 +115,7 @@ impl LastShare {
 }
 
 pub(super) fn save(port: u16, path: &Path, single: bool) -> io::Result<()> {
-    let file = location()?;
-    fs::create_dir_all(file.parent().unwrap())?;
+    let file = location("last-share.bin")?;
     write_at(&file, port, path, single)
 }
 
@@ -83,15 +126,22 @@ fn write_at(file: &Path, port: u16, path: &Path, single: bool) -> io::Result<()>
         .flat_map(u16::to_le_bytes)
         .collect();
     let len = u16::try_from(bytes.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
-    // Replace the old record only after the full new record was written.
-    let temp = file.with_extension(format!("{}.tmp", std::process::id()));
-    let mut output = File::create_new(&temp)?;
-    let result = (|| {
+    replace(file, |output| {
         output.write_all(b"LS\x01")?;
         output.write_all(&[single as u8])?;
         output.write_all(&port.to_le_bytes())?;
         output.write_all(&len.to_le_bytes())?;
-        output.write_all(&bytes)?;
+        output.write_all(&bytes)
+    })
+}
+
+fn replace(file: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    fs::create_dir_all(file.parent().unwrap())?;
+    // Replace the old record only after the full new record was written.
+    let temp = file.with_extension(format!("{}.tmp", std::process::id()));
+    let mut output = File::create_new(&temp)?;
+    let result = (|| {
+        write(&mut output)?;
         drop(output);
         fs::rename(&temp, file)
     })();
@@ -104,6 +154,27 @@ fn write_at(file: &Path, port: u16, path: &Path, single: bool) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_choice_round_trips_without_a_link_or_credentials() {
+        let file =
+            std::env::temp_dir().join(format!("LanShare-network-{}.txt", std::process::id()));
+        let choice = NetworkChoice {
+            adapter: "{wifi-adapter}".into(),
+            ip: "192.168.2.7".into(),
+        };
+        choice.write(&file).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "192.168.2.7\n{wifi-adapter}"
+        );
+        assert_eq!(NetworkChoice::read(&file), Some(choice));
+        for bad in ["broken", "127.0.0.1\n", "10.3.0.7\ninvalid\nextra"] {
+            fs::write(&file, bad).unwrap();
+            assert!(NetworkChoice::read(&file).is_none());
+        }
+        fs::remove_file(file).unwrap();
+    }
 
     #[test]
     fn last_successful_file_or_directory_round_trips() {

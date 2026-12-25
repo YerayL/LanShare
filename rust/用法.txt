@@ -1,12 +1,12 @@
-LanShare 2.4 · Windows x64
+LanShare 2.4.1 · Windows x64
 
-双击 LanShare-2.4-windows.exe 启动，无需安装。手机和电脑应连接同一个可信局域网。
+双击 LanShare-2.4.1-windows.exe 启动，无需安装。手机和电脑应连接同一个可信局域网。
 
 发送文件
 1. 把一个文件夹或单个文件拖进窗口，也可以点击选择按钮。
 2. 保留只读模式和六位口令，点「开始共享」。
 3. 让手机扫码，或点「复制链接」发给接收人。手动输入地址时还要输入口令。
-4. 点「在浏览器打开」可在本机预览。多网卡环境下，点击地址可切换网卡。
+4. 点「在浏览器打开」可在本机预览。多网卡环境下，点击二维码下方的地址切换网卡。
 5. 最小化或点「收至托盘」可继续共享。右键托盘图标能复制链接、停止共享或退出。
 
 接收文件
@@ -21,14 +21,17 @@ LanShare 2.4 · Windows x64
 · 默认端口 18000。图形版和命令行版在端口绑定失败后自动选择可用端口，请以实际地址为准。
 · 图形版下次打开会预填上次成功共享的文件或目录和实际端口，不自动共享。路径失效后需重新选择。
 · 图形版的记录保存在 %LOCALAPPDATA%\LanShare\last-share.bin，关闭程序后可删除此文件清空记录。
+· 手动选过的网络会在下次共享时优先使用。网络暂时断开时自动切换，恢复后自动选回。
+· 网络偏好保存在 %LOCALAPPDATA%\LanShare\last-network.txt，关闭程序后可单独删除此文件。
+· 图形版和命令行版自动显示的地址均已排除 Hyper-V 虚拟网卡。这不会限制实际监听的网卡。
 · 其他设备无法访问时，请检查专用网络防火墙权限、Wi-Fi 客户端隔离和所选网卡。
 
 命令行
-双击 LanShare-2.4-cli.exe 进入交互模式。命令行不读写图形版记录。
-LanShare-2.4-windows.exe --gui "D:\共享"
-LanShare-2.4-windows.exe --cli
-LanShare-2.4-cli.exe "D:\电影" 18000 --readonly --key 835124
-LanShare-2.4-cli.exe "D:\接收" 18000 --key 835124
+双击 LanShare-2.4.1-cli.exe 进入交互模式。命令行不读写图形版记录。
+LanShare-2.4.1-windows.exe --gui "D:\共享"
+LanShare-2.4.1-windows.exe --cli
+LanShare-2.4.1-cli.exe "D:\电影" 18000 --readonly --key 835124
+LanShare-2.4.1-cli.exe "D:\接收" 18000 --key 835124
 
 直接传入路径和端口会沿用旧命令行模式。命令行共享文件夹默认允许写入且没有口令。
 完整说明见 README.md。旧版下载 https://github.com/YerayL/LanShare/releases/tag/v2.1

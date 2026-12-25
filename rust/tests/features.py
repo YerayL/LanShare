@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RUST = os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.4-windows.exe"))
+RUST = os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.4.1-windows.exe"))
 
 ROOT = os.path.join(HERE, "_t")
 PORT = 8711

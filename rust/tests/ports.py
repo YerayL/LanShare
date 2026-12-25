@@ -57,7 +57,7 @@ if __name__ == "__main__":
         sample = Path(tmp) / "test.txt"
         sample.write_bytes(secrets.token_bytes(64))
         for mode in ("windows", "cli"):
-            binary = DIST / f"LanShare-2.4-{mode}.exe"
+            binary = DIST / f"LanShare-2.4.1-{mode}.exe"
             with socket.socket() as probe:
                 try:
                     probe.bind((HOST, DEFAULT))

@@ -2,7 +2,7 @@
 import os, shutil, socket, subprocess, sys, time, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RS = os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.4-windows.exe"))
+RS = os.path.abspath(os.path.join(HERE, "..", "..", "dist", "LanShare-2.4.1-windows.exe"))
 ROOT = os.path.join(HERE, "_t3")
 PORT = 8911
 BIG = 4 * 1024 * 1024 * 1024 + 12345   # 4.00 GB + 12 KB

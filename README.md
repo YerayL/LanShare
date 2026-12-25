@@ -4,19 +4,25 @@
 
 | 共享设备 | 下载 | 说明 |
 | --- | --- | --- |
-| Windows x64 | [2.4 图形版](https://github.com/YerayL/LanShare/releases/download/v2.4/LanShare-2.4-windows.exe) · [2.4 命令行版](https://github.com/YerayL/LanShare/releases/download/v2.4/LanShare-2.4-cli.exe) | [Windows 版说明](rust/README.md) |
-| Android 5.0 及以上 | [2.4 预览版 APK](https://github.com/YerayL/LanShare/releases/download/v2.4/LanShare-2.4-preview.apk) · [2.2 正式版 APK](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.2-android.apk) | [Android 版说明](android/README.md) |
+| Windows x64 | [2.4.1 图形版](dist/LanShare-2.4.1-windows.exe) · [2.4.1 命令行版](dist/LanShare-2.4.1-cli.exe) | [Windows 版说明](rust/README.md) |
+| Android 5.0 及以上 | [已发布的 2.4 预览版 APK](https://github.com/YerayL/LanShare/releases/download/v2.4/LanShare-2.4-preview.apk) · [2.2 正式版 APK](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.2-android.apk) | [Android 版说明](android/README.md) |
 | Windows 旧版 | [LanShare 2.1 命令行 EXE](https://github.com/YerayL/LanShare/releases/download/v2.1/LanShare-2.1-rust.exe) | [2.0 及其他历史版本](https://github.com/YerayL/LanShare/releases) |
 
 [最新发布及校验值](https://github.com/YerayL/LanShare/releases/latest) · [仓库内安装包](dist/)
 
-Android 2.4 预览版安装后显示为「LanShare 测试版」。它使用独立包名和测试签名，与 2.2 正式版可以同时安装，文件授权和共享记录各自独立。
+Android 2.4.1 预览版可覆盖更新 2.4 预览版，安装后显示为「LanShare 测试版」。它使用独立包名和测试签名，与 2.2 正式版可以同时安装，文件授权和共享记录各自独立。
 
 **请只在可信局域网使用。** 文件和口令通过明文 HTTP 传输。二维码和复制的链接包含口令，请只交给接收人。传完后请停止共享。
 
+## 切换二维码使用的网络
+
+从 2.4.1 开始，Windows 图形版和 Android 版会记住手动选择的网络。共享后，点击二维码下方的地址即可切换。下次共享时优先使用这张网卡的当前地址，端口和口令以本次共享为准。网卡断开时临时使用其他可用网络，重新连接后自动切回。
+
+Windows 图形版和命令行版的自动地址列表会隐藏 Hyper-V 虚拟网卡，包括默认交换机和 WSL 的 vEthernet 地址。正常的 Wi-Fi 和有线网卡不按 IP 网段排除。此设置只影响显示的地址，不限制监听接口。
+
 ## 端口和上次共享
 
-2.4 首次使用端口 **18000**。如果端口被占用、被系统保留或无法绑定，程序会在同一监听地址上请求系统分配可用端口。请使用启动后显示的地址、链接或二维码。
+从 2.4 开始，首次使用端口 **18000**。如果端口被占用、被系统保留或无法绑定，程序会在同一监听地址上请求系统分配可用端口。请使用启动后显示的地址、链接或二维码。
 
 Windows 图形版和 Android 版会记住上次**成功启动**的实际端口和文件夹或单个文件。再次打开时，先核对内容，再点击「开始共享」。两端都默认只读，重新生成口令，不会自动开始共享。文件已移动或授权失效时请重新选择。命令行独立运行，不读写图形界面的记录。
 
@@ -35,8 +41,8 @@ Windows 图形版和 Android 版会记住上次**成功启动**的实际端口�
 双击命令行版可直接进入交互模式。图形版加 `--cli` 也可进入交互模式。**命令行共享文件夹默认可写且没有口令**，建议显式指定权限和口令。更多参数见 [Windows 版说明](rust/README.md)。
 
 ```bat
-LanShare-2.4-cli.exe "D:\共享" 18000 --key 835124 --readonly
-LanShare-2.4-windows.exe --gui "D:\接收"
+LanShare-2.4.1-cli.exe "D:\共享" 18000 --key 835124 --readonly
+LanShare-2.4.1-windows.exe --gui "D:\接收"
 ```
 
 ## 从手机共享
@@ -69,6 +75,7 @@ LanShare-2.4-windows.exe --gui "D:\接收"
 
 ## 版本记录
 
+- **2.4.1** 记住二维码选用的网络，网卡重新连接时自动恢复。自动列出的地址会排除 Hyper-V 虚拟网卡。
 - **2.4** 默认端口改为 18000，绑定失败时由系统自动分配。Windows 图形版和 Android 版记住上次成功共享的内容及实际端口，另提供独立的 Windows 命令行版。
 - **2.3** 新增 Windows 图形界面、拖放、二维码、托盘和复制链接。两端共用网页，保留旧版下载。
 - **2.2** 新增 Android 版，支持扫码、后台共享和系统文件授权。电脑端保留 Rust 2.1，停止分发 Python 版。

@@ -277,8 +277,10 @@ impl Ui {
             c.center(321, 27, &format!("{mode}     ·     {key}"), 16, true, DEEP);
             let tip = if !s.history_saved {
                 "共享已启动，但未能保存本次端口和路径"
+            } else if !s.network_saved {
+                "地址已切换，但未能保存网络选择"
             } else if s.ips.len() > 1 {
-                "点选下方地址可切换网卡和二维码"
+                "点击下方地址切换网络，下次共享时优先使用"
             } else if s.local_only() {
                 "访问地址"
             } else {
@@ -402,7 +404,7 @@ impl Ui {
                 let Some(s) = state.as_ref() else {
                     return;
                 };
-                let url = format!("http://{}:{}/", s.ips[s.index].0, s.server.port());
+                let url = format!("http://{}:{}/", s.ips[s.index].ip, s.server.port());
                 c.panel(r, 10, if down { 0xc6e7dd } else { MINT }, outline);
                 c.text([9, 0, w - 18, h], &url, 17, true, DEEP, DT_CENTER);
                 if s.ips.len() > 1 {

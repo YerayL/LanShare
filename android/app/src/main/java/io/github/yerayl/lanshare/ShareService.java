@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -40,9 +41,9 @@ public final class ShareService extends Service {
         final String name, key;
         final boolean readOnly;
         final int port;
-        final List<String> addresses;
+        final List<LanAddress> addresses;
 
-        Session(String name, String key, boolean readOnly, int port, List<String> addresses) {
+        Session(String name, String key, boolean readOnly, int port, List<LanAddress> addresses) {
             this.name = name;
             this.key = key;
             this.readOnly = readOnly;
@@ -51,8 +52,14 @@ public final class ShareService extends Service {
         }
 
         String link(int index) {
-            return "http://" + addresses.get(index) + ":" + port + "/" +
+            return "http://" + addresses.get(index).ip + ":" + port + "/" +
                     (key.isEmpty() ? "" : "?k=" + Uri.encode(key));
+        }
+
+        String notificationText(SharedPreferences settings) {
+            int index = LanAddress.preferred(settings, addresses);
+            return index < 0 ? "等待连接局域网" :
+                    addresses.get(index).ip + ":" + port + (readOnly ? " · 只读" : " · 可读写");
         }
     }
 
@@ -63,6 +70,16 @@ public final class ShareService extends Service {
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private volatile boolean destroyed;
     private volatile ShareServer server;
+    private final SharedPreferences.OnSharedPreferenceChangeListener networkChanged = (settings, key) -> {
+        if (LanAddress.PREFERENCE.equals(key) && !destroyed && session != null && session.port > 0) {
+            startForeground(NOTIFICATION, notification(session.notificationText(settings)));
+        }
+    };
+
+    @Override public void onCreate() {
+        super.onCreate();
+        LastShare.settings(this).registerOnSharedPreferenceChangeListener(networkChanged);
+    }
 
     private static void changed() {
         if (observer != null) observer.run();
@@ -116,14 +133,12 @@ public final class ShareService extends Service {
                 });
             }
             worker.scheduleWithFixedDelay(() -> {
-                List<String> addresses = addresses();
+                List<LanAddress> addresses = addresses();
                 main.post(() -> {
                     if (destroyed || session == null ||
                             (session.port == port && addresses.equals(session.addresses))) return;
                     session = new Session(pending.name, pending.key, pending.readOnly, port, addresses);
-                    String text = addresses.isEmpty() ? "等待连接局域网" :
-                            addresses.get(0) + ":" + port + (pending.readOnly ? " · 只读" : " · 可读写");
-                    startForeground(NOTIFICATION, notification(text));
+                    startForeground(NOTIFICATION, notification(session.notificationText(LastShare.settings(this))));
                     changed();
                 });
             }, 0, 5, TimeUnit.SECONDS);
@@ -147,18 +162,20 @@ public final class ShareService extends Service {
         }
     }
 
-    static List<String> addresses() {
-        List<String> result = new ArrayList<>();
+    static List<LanAddress> addresses() {
+        List<LanAddress> result = new ArrayList<>();
         try {
             Enumeration<NetworkInterface> all = NetworkInterface.getNetworkInterfaces();
             while (all != null && all.hasMoreElements()) {
                 NetworkInterface network = all.nextElement();
-                if (network.isLoopback() || !network.isUp()) continue;
+                String name = network.getName();
+                if (name == null || LanAddress.isHyperV(name) || LanAddress.isHyperV(network.getDisplayName())
+                        || network.isLoopback() || !network.isUp()) continue;
                 for (InetAddress address : Collections.list(network.getInetAddresses())) {
                     if (address instanceof Inet4Address && address.isSiteLocalAddress()) {
-                        String ip = address.getHostAddress();
-                        if (network.getName().startsWith("wlan")) result.add(0, ip);
-                        else result.add(ip);
+                        LanAddress entry = new LanAddress(name, address.getHostAddress());
+                        if (name.startsWith("wlan")) result.add(0, entry);
+                        else result.add(entry);
                     }
                 }
             }
@@ -194,6 +211,7 @@ public final class ShareService extends Service {
 
     @Override public void onDestroy() {
         destroyed = true;
+        LastShare.settings(this).unregisterOnSharedPreferenceChangeListener(networkChanged);
         worker.shutdownNow();
         ShareServer current = server;
         if (current != null) current.close();
