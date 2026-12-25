@@ -5,12 +5,12 @@
 | 共享设备 | 下载 | 说明 |
 | --- | --- | --- |
 | Windows x64 | [2.4.1 图形版](https://github.com/YerayL/LanShare/releases/download/v2.4.1/LanShare-2.4.1-windows.exe) · [2.4.1 命令行版](https://github.com/YerayL/LanShare/releases/download/v2.4.1/LanShare-2.4.1-cli.exe) | [Windows 版说明](rust/README.md) |
-| Android 5.0 及以上 | [2.4.1 预览版 APK](https://github.com/YerayL/LanShare/releases/download/v2.4.1/LanShare-2.4.1-preview.apk) · [2.2 正式版 APK](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.2-android.apk) | [Android 版说明](android/README.md) |
+| Android 5.0 及以上 | [2.4.1 正式版 APK](https://github.com/YerayL/LanShare/releases/download/v2.4.1/LanShare-2.4.1-android.apk) · [2.2 旧版 APK](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.2-android.apk) | [Android 版说明](android/README.md) |
 | Windows 旧版 | [LanShare 2.1 命令行 EXE](https://github.com/YerayL/LanShare/releases/download/v2.1/LanShare-2.1-rust.exe) | [2.0 及其他历史版本](https://github.com/YerayL/LanShare/releases) |
 
 [最新发布及校验值](https://github.com/YerayL/LanShare/releases/latest) · [仓库内安装包](dist/)
 
-Android 2.4.1 预览版可覆盖更新 2.4 预览版，安装后显示为「LanShare 测试版」。它使用独立包名和测试签名，与 2.2 正式版可以同时安装，文件授权和共享记录各自独立。
+**Android 升级**　2.4.1 正式版沿用 2.2 的签名，可以直接覆盖安装，无需卸载。若手机上显示「LanShare 测试版」，安装正式版后请打开「LanShare」并重新选择共享内容。两个应用可同时保留，文件授权和共享记录各自独立。
 
 **请只在可信局域网使用。** 文件和口令通过明文 HTTP 传输。二维码和复制的链接包含口令，请只交给接收人。传完后请停止共享。
 

@@ -1,8 +1,14 @@
 # LanShare Android 2.4.1
 
-[下载 2.4.1 预览版](https://github.com/YerayL/LanShare/releases/download/v2.4.1/LanShare-2.4.1-preview.apk) · [下载 2.2 正式版](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.2-android.apk)
+[下载 2.4.1 正式版](https://github.com/YerayL/LanShare/releases/download/v2.4.1/LanShare-2.4.1-android.apk) · [下载 2.2 旧版](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.2-android.apk)
 
 手机作为 HTTP 服务器。应用使用系统文件选择器，无需「所有文件访问权限」。共享期间前台服务提供停止按钮，系统或用户终止服务后不会自动恢复共享。
+
+## 安装与升级
+
+- 已安装 2.2 正式版的用户可直接安装 2.4.1 正式版，无需卸载。两版包名均为 `io.github.yerayl.lanshare`，使用同一张发布证书。
+- 如果手机上显示「LanShare 测试版」，安装正式版后请打开「LanShare」并重新选择共享内容。两个应用可以并存，文件授权和共享记录各自独立。
+- 如需继续使用测试版，[2.4.1 预览版](https://github.com/YerayL/LanShare/releases/download/v2.4.1/LanShare-2.4.1-preview.apk) 仍可覆盖更新 2.4 预览版。
 
 ## 二维码网络
 
@@ -13,7 +19,6 @@
 - 首次启动默认端口为 18000，允许输入 1024–65535。绑定失败时由系统自动分配可用端口，地址和二维码使用实际端口。
 - 仅在共享成功启动后更新记录。下次打开会预填实际端口以及上次共享的文件夹或单个文件，默认只读，生成新口令。只选择内容或编辑端口不会改变记录。
 - 系统文件选择器需要授予持久访问权限。授权失效、文件已移动或存储服务只允许临时访问时，请重新选择。
-- 2.4.1 预览版可以覆盖更新 2.4 预览版，安装后显示为「LanShare 测试版」，使用独立包名和测试签名。可以与 2.2 正式版同时安装，首次使用需重新选择共享内容。两者各自保存记录，互不覆盖。
 
 ## 构建与测试
 
