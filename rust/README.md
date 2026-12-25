@@ -1,6 +1,6 @@
 # LanShare 2.4.1 · Windows x64
 
-[下载图形版](../dist/LanShare-2.4.1-windows.exe) · [下载命令行版](../dist/LanShare-2.4.1-cli.exe) · [旧版 2.1](https://github.com/YerayL/LanShare/releases/download/v2.1/LanShare-2.1-rust.exe) · [2.0 历史发布](https://github.com/YerayL/LanShare/releases/tag/v2.0)
+[下载图形版](https://github.com/YerayL/LanShare/releases/download/v2.4.1/LanShare-2.4.1-windows.exe) · [下载命令行版](https://github.com/YerayL/LanShare/releases/download/v2.4.1/LanShare-2.4.1-cli.exe) · [旧版 2.1](https://github.com/YerayL/LanShare/releases/download/v2.1/LanShare-2.1-rust.exe) · [2.0 历史发布](https://github.com/YerayL/LanShare/releases/tag/v2.0)
 
 ## 图形界面
 

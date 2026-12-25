@@ -4,8 +4,8 @@
 
 | 共享设备 | 下载 | 说明 |
 | --- | --- | --- |
-| Windows x64 | [2.4.1 图形版](dist/LanShare-2.4.1-windows.exe) · [2.4.1 命令行版](dist/LanShare-2.4.1-cli.exe) | [Windows 版说明](rust/README.md) |
-| Android 5.0 及以上 | [已发布的 2.4 预览版 APK](https://github.com/YerayL/LanShare/releases/download/v2.4/LanShare-2.4-preview.apk) · [2.2 正式版 APK](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.2-android.apk) | [Android 版说明](android/README.md) |
+| Windows x64 | [2.4.1 图形版](https://github.com/YerayL/LanShare/releases/download/v2.4.1/LanShare-2.4.1-windows.exe) · [2.4.1 命令行版](https://github.com/YerayL/LanShare/releases/download/v2.4.1/LanShare-2.4.1-cli.exe) | [Windows 版说明](rust/README.md) |
+| Android 5.0 及以上 | [2.4.1 预览版 APK](https://github.com/YerayL/LanShare/releases/download/v2.4.1/LanShare-2.4.1-preview.apk) · [2.2 正式版 APK](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.2-android.apk) | [Android 版说明](android/README.md) |
 | Windows 旧版 | [LanShare 2.1 命令行 EXE](https://github.com/YerayL/LanShare/releases/download/v2.1/LanShare-2.1-rust.exe) | [2.0 及其他历史版本](https://github.com/YerayL/LanShare/releases) |
 
 [最新发布及校验值](https://github.com/YerayL/LanShare/releases/latest) · [仓库内安装包](dist/)

@@ -1,6 +1,6 @@
 # LanShare Android 2.4.1
 
-[下载 2.4 预览版](https://github.com/YerayL/LanShare/releases/download/v2.4/LanShare-2.4-preview.apk) · [下载 2.2 正式版](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.2-android.apk)
+[下载 2.4.1 预览版](https://github.com/YerayL/LanShare/releases/download/v2.4.1/LanShare-2.4.1-preview.apk) · [下载 2.2 正式版](https://github.com/YerayL/LanShare/releases/download/v2.3/LanShare-2.2-android.apk)
 
 手机作为 HTTP 服务器。应用使用系统文件选择器，无需「所有文件访问权限」。共享期间前台服务提供停止按钮，系统或用户终止服务后不会自动恢复共享。
 
